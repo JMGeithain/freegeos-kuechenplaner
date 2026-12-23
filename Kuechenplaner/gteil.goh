@@ -1,0 +1,341 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Kuechenplaner 1.0 fuer FreeGEOS
+ *  DATEI:     gteil.goh  -  Schraenke und Geraete auf dem Blatt
+ *                           wiederfinden, anreihen, vergleichen
+ *
+ *  Das Programm fuehrt keine eigene Liste der Teile: CollectPieces()
+ *  liest sie jedesmal neu vom Blatt. Darum stimmen Wandansicht, 3D-Bild,
+ *  Stueckliste und Pruefung auch, nachdem Teile mit den GeoDraw-Werkzeugen
+ *  verschoben, gedreht, kopiert, gruppiert oder geloescht wurden.
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  2026 (c) Johannes Moeller, Syhra
+ *
+ ***********************************************************************/
+
+#pragma code_seg("PieceCode")
+
+/* Abbildung eines Objekts: Punkt (x,y) seiner eigenen Koordinaten liegt
+ * bei c + x * (e11,e12) + y * (e21,e22) */
+typedef struct {
+    WWFixedAsDWord e11, e12, e21, e22;
+    FPt c;
+    WWFixedAsDWord w, h;
+} Trans;
+
+/* Lage, Groesse und Matrix eines Objekts lesen */
+static void _near
+GetTrans(optr o, Trans *t)
+{
+    ObjectTransform *q;
+    GrObjInstance   *gi;
+
+    ObjLockObjBlock(OptrToHandle(o));
+    gi = ObjDerefGrObj(o);
+    q = LMemDeref(ConstructOptr(OptrToHandle(o), gi->GOI_normalTransform));
+    t->e11 = WW(q->OT_transform.GTM_e11);
+    t->e12 = WW(q->OT_transform.GTM_e12);
+    t->e21 = WW(q->OT_transform.GTM_e21);
+    t->e22 = WW(q->OT_transform.GTM_e22);
+    t->c.x = ((dword) q->OT_center.PDF_x.DWF_int << 16) | q->OT_center.PDF_x.DWF_frac;
+    t->c.y = ((dword) q->OT_center.PDF_y.DWF_int << 16) | q->OT_center.PDF_y.DWF_frac;
+    t->w = WW(q->OT_width);
+    t->h = WW(q->OT_height);
+    MemUnlock(OptrToHandle(o));
+}
+
+/* Vektor (x,y) mit der Matrix von t abbilden */
+static void _near
+MapVec(Trans *t, WWFixedAsDWord x, WWFixedAsDWord y, FPt *r)
+{
+    r->x = GrMulWWFixed(x, t->e11) + GrMulWWFixed(y, t->e21);
+    r->y = GrMulWWFixed(x, t->e12) + GrMulWWFixed(y, t->e22);
+}
+
+/* Kind einer Gruppe: aus Kind- und Gruppenabbildung eine machen */
+static void _near
+Compose(Trans *child, Trans *group)
+{
+    FPt a, b, c;
+
+    MapVec(group, child->e11, child->e12, &a);
+    MapVec(group, child->e21, child->e22, &b);
+    MapVec(group, child->c.x, child->c.y, &c);
+    child->e11 = a.x; child->e12 = a.y;
+    child->e21 = b.x; child->e22 = b.y;
+    child->c.x = group->c.x + c.x;
+    child->c.y = group->c.y + c.y;
+}
+
+/* ein Teil eintragen: t ist die Abbildung seiner Rahmenform */
+static void _near
+AddPiece(Trans *t, byte lay, word id)
+{
+    Piece *p = &pieces[nPieces];
+    FPt v;
+    WWFixedAsDWord len;
+
+    if (nPieces >= MAXPIECE) return;
+    p->lay = lay;
+    p->id = id;
+    p->c = t->c;
+    /* Breite: Bild des Vektors (w,0); seine Richtung ist die x-Achse */
+    MapVec(t, t->w, 0, &v);
+    len = Hypot(v.x, v.y);
+    if (len < 0x4000) return;
+    p->u.x = GrSDivWWFixed(v.x, len);
+    p->u.y = GrSDivWWFixed(v.y, len);
+    p->wm = MmFromPt(len);
+    /* Tiefe ebenso; gespiegelte Teile haben u und v andersherum */
+    MapVec(t, 0, t->h, &v);
+    len = Hypot(v.x, v.y);
+    if (len < 0x4000) return;
+    p->v.x = GrSDivWWFixed(v.x, len);
+    p->v.y = GrSDivWWFixed(v.y, len);
+    p->hm = MmFromPt(len);
+    /* Mitte in mm und Hoehen */
+    p->x = MmFromPt(p->c.x);
+    p->y = MmFromPt(p->c.y);
+    if (lay == L_OPEN) {
+        p->z0 = (id == OPEN_WINDOW) ? WINDOW_SILL : 0;
+        p->z1 = (id == OPEN_WINDOW) ? WINDOW_TOP : DOOR_TOP;
+    } else {
+        PieceZ(id, &p->z0, &p->z1);
+    }
+    nPieces++;
+}
+
+/***********************************************************************
+ *              CollectObj
+ ***********************************************************************
+ * ZWECK:       Ein Objekt des Blatts untersuchen; Gruppen, die der
+ *              Benutzer aus mehreren Teilen gebildet hat, werden bis in
+ *              die vierte Ebene durchsucht.
+ * PARAMETER:   o      Objekt
+ *              outer  Abbildung der umgebenden Gruppe oder NULL
+ *              depth  Schachtelungstiefe
+ ***********************************************************************/
+static void
+CollectObj(optr o, Trans *outer, word depth)
+{
+    Trans t, k;
+    optr  child;
+    word  id, m;
+    WWFixedAsDWord width;
+
+    if (!IsClass(o, (ClassStruct *) &GroupClass)) {
+        /* einzelnes Objekt: nur das erste Teil eines Schranks zaehlt */
+        if (GetMark(o, &id, &width) != MARK_SYMBOL || id >= NSYM) return;
+        GetTrans(o, &t);
+        if (outer) Compose(&t, outer);
+        AddPiece(&t, syms[id].lay, id);
+        return;
+    }
+    child = FirstChild(o, TRUE);
+    if (!child) return;
+    GetTrans(o, &t);
+    if (outer) Compose(&t, outer);
+    m = IsClass(child, (ClassStruct *) &GroupClass) ? 0 : GetMark(child, &id, &width);
+    if (m == MARK_VIEW || m == MARK_DIM) return;        /* Wandansicht, Mass */
+    if (m == MARK_OPENING) {
+        GetTrans(child, &k);
+        Compose(&k, &t);
+        AddPiece(&k, L_OPEN, id);
+        return;
+    }
+    if (depth >= 4) return;
+    for (; child; child = NextChild(child)) CollectObj(child, &t, depth + 1);
+}
+
+/* alle Teile, Tueren und Fenster des Blatts nach pieces[] holen */
+static void
+CollectPieces(void)
+{
+    optr o;
+
+    nPieces = 0;
+    for (o = FirstChild(gBody, FALSE); o; o = NextChild(o)) CollectObj(o, NULL, 0);
+}
+
+/***********************************************************************
+ *              Rechnen mit Teilen (Millimeter)
+ ***********************************************************************/
+
+/* Millimeter mal Richtung (16.16, Betrag hoechstens 1), gerundet */
+static sdword
+MulDir(sdword mm, WWFixedAsDWord dir)
+{
+    return (mm * ((sdword) dir >> 2) + 8192) >> 14;
+}
+
+static sdword
+AbsL(sdword v)
+{
+    return (v < 0) ? -v : v;
+}
+
+/* Abstand von (ox,oy) nach (x,y), gemessen in Richtung d */
+static sdword
+DotMm(sdword x, sdword y, sdword ox, sdword oy, FPt *d)
+{
+    return MulDir(x - ox, d->x) + MulDir(y - oy, d->y);
+}
+
+/* halbe Ausdehnung eines Teils in Richtung d */
+static sdword
+HalfExt(Piece *p, FPt *d)
+{
+    return (MulDir(p->wm, AbsW(Dot(&p->u, d))) + MulDir(p->hm, AbsW(Dot(&p->v, d)))) / 2;
+}
+
+/* koennen zwei Schichten einander im Weg stehen? */
+static Boolean
+LayersMeet(byte a, byte b)
+{
+    if (a > L_FREE || b > L_FREE) return FALSE;
+    if (a == L_UP || b == L_UP) return a == b || a == L_TALL || b == L_TALL;
+    return TRUE;
+}
+
+/***********************************************************************
+ *              Overlap
+ ***********************************************************************
+ * ZWECK:       Wie weit durchdringen sich zwei Teile im Grundriss?
+ * RUECKGABE:   mm; 0 oder weniger = sie beruehren sich hoechstens
+ * VORGEHEN:    Zwei Rechtecke sind getrennt, wenn es unter den Richtungen
+ *              ihrer Kanten eine gibt, in der ihre Schatten nicht
+ *              ueberlappen. Gesucht ist die kleinste Ueberlappung.
+ ***********************************************************************/
+static sdword
+Overlap(Piece *a, Piece *b)
+{
+    FPt *d;
+    word i;
+    sdword o, best = 0x7fffffff;
+
+    for (i = 0; i < 4; i++) {
+        d = (i == 0) ? &a->u : (i == 1) ? &a->v : (i == 2) ? &b->u : &b->v;
+        o = HalfExt(a, d) + HalfExt(b, d) - AbsL(DotMm(a->x, a->y, b->x, b->y, d));
+        if (o < best) best = o;
+    }
+    return best;
+}
+
+/* Wand Nummer i als Quader: u laengs, v quer; z bis zur Raumhoehe */
+static void
+WallPiece(word i, Piece *o)
+{
+    Wall *w = &walls[i];
+
+    o->lay = L_WALL;
+    o->id = 0;
+    o->u = w->u;
+    o->v.x = -(sdword) w->u.y;
+    o->v.y = w->u.x;
+    o->x = (MmFromPt(w->a.x) + MmFromPt(w->b.x)) / 2;
+    o->y = (MmFromPt(w->a.y) + MmFromPt(w->b.y)) / 2;
+    o->wm = MmFromPt(w->len);
+    o->hm = MmFromPt(w->th);
+    o->z0 = 0;
+    o->z1 = roomMm;
+}
+
+/* wie weit ragt ein Teil in eine Wand? 0 oder weniger = gar nicht */
+static sdword
+IntoWall(Piece *p)
+{
+    Piece o;
+    word  i;
+    sdword g, best = 0;
+
+    for (i = 0; i < nWalls; i++) {
+        WallPiece(i, &o);
+        g = Overlap(p, &o);
+        if (g > best) best = g;
+    }
+    return best;
+}
+
+/***********************************************************************
+ *              SnapNeighbours
+ ***********************************************************************
+ * ZWECK:       Ein Teil buendig an seine Nachbarn schieben, damit eine
+ *              Zeile ohne Luecken entsteht.
+ * PARAMETER:   n    Teil, das gerade gesetzt wird; Lage wird geaendert
+ *              free TRUE: es steht frei im Raum (Insel); dann werden auch
+ *                   die Rueckseiten auf eine Linie gebracht
+ * VORGEHEN:    1. Nachbarn, die im Weg stehen oder hoechstens SIDE_SNAP
+ *                 entfernt sind: die kleinste noetige Verschiebung laengs
+ *                 der Zeile. Danach noch zweimal pruefen, ob dadurch ein
+ *                 anderes Teil im Weg steht.
+ *              2. Kein solcher Nachbar: Kanten mit Teilen der anderen
+ *                 Schicht fluchten lassen (Haenge- ueber Unterschrank).
+ ***********************************************************************/
+#define SIDE_SNAP   250         /* mm: so weit zieht ein Nachbar an */
+#define EDGE_SNAP   80          /* mm: so weit fluchten Kanten */
+
+static void
+SnapNeighbours(Piece *n, Boolean free)
+{
+    word  i, pass;
+    Piece *p;
+    sdword along, across, need, s, best, cand, back, oldX = n->x, oldY = n->y;
+    Boolean moved = FALSE;
+
+    if (n->lay > L_UP) return;                  /* Tische, Anschluesse: frei */
+    for (pass = 0; pass < 3; pass++) {
+        best = 0x7fffffff;
+        back = 0;
+        for (i = 0; i < nPieces; i++) {
+            p = &pieces[i];
+            if (p->lay > L_UP || !LayersMeet(n->lay, p->lay)) continue;
+            across = DotMm(n->x, n->y, p->x, p->y, &n->v);
+            /* in der Tiefe muessen sie sich ueberlappen (5 cm) */
+            if (AbsL(across) > n->hm / 2 + HalfExt(p, &n->v) - 50) continue;
+            along = DotMm(n->x, n->y, p->x, p->y, &n->u);
+            need = n->wm / 2 + HalfExt(p, &n->u);
+            s = need - AbsL(along);             /* > 0: Ueberlappung */
+            if (s < (pass ? 2 : -SIDE_SNAP)) continue;
+            if (along < 0) s = -s;
+            if (AbsL(s) < AbsL(best)) {
+                best = s;
+                /* Unterschied der Rueckseiten */
+                back = across - n->hm / 2 + HalfExt(p, &n->v);
+            }
+        }
+        if (best == 0x7fffffff) break;
+        n->x += MulDir(best, n->u.x);
+        n->y += MulDir(best, n->u.y);
+        if (free && !pass && AbsL(back) <= SIDE_SNAP) {
+            n->x -= MulDir(back, n->v.x);
+            n->y -= MulDir(back, n->v.y);
+        }
+        moved = TRUE;
+    }
+    /* kein Platz mehr: lieber stehen lassen als durch die Wand schieben */
+    if (moved && IntoWall(n) > 20) {
+        n->x = oldX;
+        n->y = oldY;
+    }
+    if (moved) return;
+
+    /* 2. Kanten der anderen Schicht */
+    best = EDGE_SNAP + 1;
+    for (i = 0; i < nPieces; i++) {
+        p = &pieces[i];
+        if (p->lay > L_UP || LayersMeet(n->lay, p->lay)) continue;
+        if (AbsL(DotMm(n->x, n->y, p->x, p->y, &n->v)) > 600) continue;
+        along = DotMm(p->x, p->y, n->x, n->y, &n->u);
+        need = HalfExt(p, &n->u);
+        for (pass = 0; pass < 4; pass++) {      /* links/rechts mal links/rechts */
+            cand = along + ((pass & 1) ? need : -need) - ((pass & 2) ? n->wm / 2 : -n->wm / 2);
+            if (AbsL(cand) < AbsL(best)) best = cand;
+        }
+    }
+    if (AbsL(best) > EDGE_SNAP) return;
+    n->x += MulDir(best, n->u.x);
+    n->y += MulDir(best, n->u.y);
+}
+
+#pragma code_seg()

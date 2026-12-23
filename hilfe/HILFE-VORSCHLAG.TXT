@@ -1,0 +1,80 @@
+KÜCHENPLANER HILFE - VORSCHLAG
+==============================
+
+In GeoWrite schreiben und zur FreeGEOS-Hilfe "Küchenplaner Hilfe"
+umwandeln (USERDATA\HELP). Kontext der ersten Seite: TOC. Das Programm
+ruft TOC auf (Hilfeknopf im Hauptfenster). Verweise "(Seite ...)" werden
+Hyperlinks.
+
+--------------------------------------------------------------------
+Seite TOC: Küchenplaner
+--------------------------------------------------------------------
+Mit dem Küchenplaner zeichnen Sie Ihre Küche, richten sie ein und sehen
+sie von vorn und in 3D an.
+
+  - Raum, Türen und Fenster (Seite RAUM)
+  - Schränke und Geräte (Seite SCHRANK)
+  - Wandansicht (Seite WAND)
+  - 3D-Ansicht (Seite DREID)
+  - Prüfen und Stückliste (Seite PRUEFEN)
+  - Höhen, Farben und Maßstab (Seite HOEHEN)
+  - Zeichnen wie in GeoDraw (Seite ZEICHNEN)
+
+--------------------------------------------------------------------
+Seite RAUM: Raum, Türen und Fenster
+--------------------------------------------------------------------
+Wählen Sie die Wanddicke und das Werkzeug Raum und ziehen Sie von einer
+Ecke zur anderen. Genaue Maße tippen Sie unter "Raum nach Maß" ein.
+Türen und Fenster setzen Sie mit einem Klick auf die Wand. Bei der Tür
+bestimmt die Richtung, in die Sie ziehen, wohin sie aufgeht.
+
+--------------------------------------------------------------------
+Seite SCHRANK: Schränke und Geräte
+--------------------------------------------------------------------
+"Schränke..." öffnet die Auswahl. Wählen Sie Gruppe und Teil, bei Bedarf
+die Breite, und klicken Sie ins Blatt. Das Teil stellt sich an die Wand
+und schließt bündig an seinen Nachbarn an. Beginnen Sie mit dem
+Eckschrank; er dreht sich in der Ecke von selbst richtig. Beim Ziehen
+zeigt der doppelte Strich, wo vorn ist. Hängeschränke sind gestrichelt.
+Beides lässt sich im Menü Küche abschalten: "Stelle Schränke an die
+Wand" und "Bündig aneinanderreihen".
+
+--------------------------------------------------------------------
+Seite WAND: Wandansicht
+--------------------------------------------------------------------
+Wählen Sie das Werkzeug Wandansicht, drücken Sie im Raum vor der Wand
+die Maustaste und ziehen Sie an eine freie Stelle des Blatts. Dort
+entsteht die Ansicht mit Schränken, Geräten, Anschlüssen und Maßen.
+Nach Änderungen löschen Sie die Ansicht und ziehen sie neu.
+
+--------------------------------------------------------------------
+Seite DREID: 3D-Ansicht
+--------------------------------------------------------------------
+"3D..." zeigt die ganze Küche. "Nach links" und "Nach rechts" führen Sie
+um den Raum herum; Wände, die im Weg stehen, werden weggelassen. "Ins
+Blatt einsetzen" legt das Bild in die Zeichnung, damit Sie es drucken
+können.
+
+--------------------------------------------------------------------
+Seite PRUEFEN: Prüfen und Stückliste
+--------------------------------------------------------------------
+"Prüfen..." vergleicht die Küche mit üblichen Faustregeln, zum Beispiel
+120 cm Platz vor den Schränken. "Hinweis" heißt: bitte ansehen. Die
+Prüfung ersetzt weder Aufmaß noch Fachplanung.
+"Liste..." zählt alle Teile mit ihren Maßen und nennt die Laufmeter von
+Arbeitsplatte und Sockelblende.
+
+--------------------------------------------------------------------
+Seite HOEHEN: Höhen, Farben und Maßstab
+--------------------------------------------------------------------
+Im Menü Küche stellen Sie Raumhöhe, Arbeitshöhe und Lage der
+Hängeschränke ein, dazu die Farben der Fronten und der Arbeitsplatte.
+Alles gehört zum Dokument. Beim Wechsel des Maßstabs fragt das Programm,
+ob es die vorhandene Zeichnung umrechnen soll.
+
+--------------------------------------------------------------------
+Seite ZEICHNEN: Zeichnen wie in GeoDraw
+--------------------------------------------------------------------
+Alle übrigen Werkzeuge und Menüs arbeiten wie in GeoDraw. Schränke und
+Geräte sind Gruppen: Sie können sie verschieben, drehen, spiegeln und
+kopieren. "Gruppierung aufheben" zerlegt sie in einzelne Formen.

@@ -1,0 +1,651 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Kuechenplaner 1.0 fuer FreeGEOS
+ *  DATEI:     gdrei.goh  -  3D-Ansicht der Kueche
+ *
+ *  VORGEHEN
+ *    1. Jedes Teil und jede Wand ist ein Quader (Grundriss mal Hoehe).
+ *       Waende, die zwischen Betrachter und Kueche stehen, werden nur
+ *       als Sockel gezeigt.
+ *    2. Die Quader werden von hinten nach vorn sortiert: Zwischen zwei
+ *       Quadern, die sich nicht durchdringen, liegt immer eine Ebene.
+ *       Der Quader auf der anderen Seite dieser Ebene als das Auge wird
+ *       zuerst gezeichnet (MustPrecede).
+ *    3. Von jedem Quader werden die Seiten gemalt, die das Auge sieht:
+ *       vorn die Vorderansicht aus Front(), oben die Draufsicht.
+ *    Alles in ganzen Millimetern, die Projektion mit 32 Bit; ein
+ *    Koprozessor ist nicht noetig.
+ *
+ *  Die Ansicht laeuft im Prozess-Thread und liest die Teile bei jedem
+ *  Zeichnen neu vom Blatt.
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  2026 (c) Johannes Moeller, Syhra
+ *
+ ***********************************************************************/
+
+#pragma code_seg("DreiCode")
+
+#define PROJ        4096L       /* Einheit der Projektion */
+
+static sdword eyeX, eyeY, eyeZ;         /* Auge */
+static sdword tgtX, tgtY, tgtZ;         /* Punkt, auf den es schaut */
+static FPt    camR;                     /* rechts im Bild (waagrecht) */
+static FPt    camF;                     /* Blickrichtung im Grundriss */
+static WWFixedAsDWord camSin, camCos;   /* Neigung nach unten */
+static sdword prMinX, prMaxX, prMinY, prMaxY;   /* Bildausschnitt */
+static sdword prNum, prDen;             /* Vergroesserung */
+static sword  prCx, prCy;               /* Bildmitte */
+static GStateHandle dgs;
+static byte   before[MAXPIECE][(MAXPIECE + 7) / 8];     /* Bit j von i:
+                                         * j muss vor i gezeichnet werden */
+
+/* Raumpunkt -> Projektion, noch ohne Vergroesserung */
+static void _near
+Project(sdword x, sdword y, sdword z, sdword *px, sdword *py)
+{
+    sdword r, f, d, h;
+
+    r = DotMm(x, y, eyeX, eyeY, &camR);         /* nach rechts */
+    f = DotMm(x, y, eyeX, eyeY, &camF);         /* nach vorn (waagrecht) */
+    h = z - eyeZ;
+    d = MulDir(f, camCos) - MulDir(h, camSin);  /* Tiefe */
+    h = MulDir(f, camSin) + MulDir(h, camCos);  /* nach oben */
+    if (d < 100) d = 100;
+    *px = r * PROJ / d;
+    *py = -h * PROJ / d;
+}
+
+/* Raumpunkt -> Bildpunkt */
+static void _near
+Point3(sdword x, sdword y, sdword z, Point *p)
+{
+    sdword px, py;
+
+    Project(x, y, z, &px, &py);
+    p->P_x = prCx + (sword) ((px - (prMinX + prMaxX) / 2) * prNum / prDen);
+    p->P_y = prCy + (sword) ((py - (prMinY + prMaxY) / 2) * prNum / prDen);
+}
+
+/* Punkt eines Quaders: a laengs u, b laengs v (von der Mitte), z Hoehe */
+static void _near
+BoxPoint(Piece *p, sdword a, sdword b, sdword z, Point *q)
+{
+    Point3(p->x + MulDir(a, p->u.x) + MulDir(b, p->v.x),
+           p->y + MulDir(a, p->u.y) + MulDir(b, p->v.y), z, q);
+}
+
+/* Vieleck fuellen und umranden */
+static void _near
+Fill3(Point *q, word n, byte col, word shade, Boolean edge)
+{
+    AreaRGB(dgs, col, shade);
+    GrFillPolygon(dgs, ODD_EVEN, q, n);
+    if (edge) GrDrawPolygon(dgs, q, n);
+}
+
+/***********************************************************************
+ *              Flaechen eines Quaders
+ ***********************************************************************/
+/* waagrechtes Rechteck in der Hoehe z (Deckflaeche, Kochfeld ...) */
+static void _near
+Flat(Piece *p, sdword a0, sdword b0, sdword a1, sdword b1, sdword z, byte col, word shade)
+{
+    Point q[4];
+
+    BoxPoint(p, a0, b0, z, &q[0]);
+    BoxPoint(p, a1, b0, z, &q[1]);
+    BoxPoint(p, a1, b1, z, &q[2]);
+    BoxPoint(p, a0, b1, z, &q[3]);
+    Fill3(q, 4, col, shade, TRUE);
+}
+
+/* waagrechte Ellipse als 12-Eck */
+static void _near
+FlatEll(Piece *p, sdword a0, sdword b0, sdword a1, sdword b1, sdword z, byte col)
+{
+    static const sbyte cs[12] = { 100, 87, 50, 0, -50, -87, -100, -87, -50, 0, 50, 87 };
+    Point q[12];
+    word  i;
+
+    for (i = 0; i < 12; i++)
+        BoxPoint(p, (a0 + a1) / 2 + (a1 - a0) / 2 * cs[i] / 100,
+                 (b0 + b1) / 2 + (b1 - b0) / 2 * cs[(i + 9) % 12] / 100, z, &q[i]);
+    Fill3(q, 12, col, 100, TRUE);
+}
+
+/* Seite: 0 vorn (+v), 1 hinten, 2 rechts (+u), 3 links. Sieht das Auge
+ * diese Seite? h = Abstand der Seite von der Mitte */
+static Boolean _near
+Visible(Piece *p, word side, sdword h)
+{
+    sdword e = DotMm(eyeX, eyeY, p->x, p->y, (side < 2) ? &p->v : &p->u);
+
+    if (side & 1) e = -e;
+    return e > h;
+}
+
+/* Helligkeit einer senkrechten Flaeche: je nach Himmelsrichtung etwas
+ * anders, damit Kanten zu erkennen sind */
+static word _near
+Shade(Piece *p, word side)
+{
+    WWFixedAsDWord c = AbsW(Dot((side < 2) ? &p->v : &p->u, &camF));
+
+    return 78 + (word) ((c >> 8) * 20 / 256);
+}
+
+/***********************************************************************
+ *              Side3
+ ***********************************************************************
+ * ZWECK:       die Formen aus frontPart[] auf eine Seite des Quaders
+ *              malen.
+ * PARAMETER:   side   wie bei Visible()
+ *              a0     linker Rand laengs der Seite (von der Mitte)
+ *              dist   Abstand der Seite von der Mitte
+ *              z0     Hoehe der Unterkante
+ ***********************************************************************/
+static void _near
+Side3(Piece *p, word side, sdword a0, sdword dist, sdword z0)
+{
+    word  i, k, sh = Shade(p, side);
+    FPart *f;
+    Point q[4];
+    sdword a, z;
+
+    if (side & 1) dist = -dist;
+    for (i = 0; i < nFront; i++) {
+        f = &frontPart[i];
+        for (k = 0; k < 4; k++) {               /* vier Ecken reihum */
+            a = a0 + ((k == 0 || k == 3) ? f->x0 : f->x1);
+            z = z0 + ((k < 2) ? f->z0 : f->z1);
+            if (side < 2) BoxPoint(p, a, dist, z, &q[k]);
+            else          BoxPoint(p, dist, a, z, &q[k]);
+        }
+        if (f->t == FP_LINE) GrDrawLine(dgs, q[0].P_x, q[0].P_y, q[2].P_x, q[2].P_y);
+        else Fill3(q, 4, f->col, sh, f->col != C_DARK);
+    }
+}
+
+/* glatter Quader in Teilkoordinaten, z.B. Tischplatte oder Haube */
+static void _near
+SubBox(Piece *p, sdword a0, sdword b0, sdword a1, sdword b1, sdword z0, sdword z1, byte col)
+{
+    Piece s;
+    word  i;
+    sdword w;
+
+    s = *p;
+    s.x += MulDir((a0 + a1) / 2, p->u.x) + MulDir((b0 + b1) / 2, p->v.x);
+    s.y += MulDir((a0 + a1) / 2, p->u.y) + MulDir((b0 + b1) / 2, p->v.y);
+    s.wm = a1 - a0;
+    s.hm = b1 - b0;
+    for (i = 0; i < 4; i++) {
+        w = (i < 2) ? s.wm : s.hm;
+        if (!Visible(&s, i, ((i < 2) ? s.hm : s.wm) / 2)) continue;
+        nFront = 1;
+        frontPart[0].t = FP_RECT;
+        frontPart[0].col = col;
+        frontPart[0].x0 = 0;  frontPart[0].x1 = (sword) w;
+        frontPart[0].z0 = 0;  frontPart[0].z1 = (sword) (z1 - z0);
+        Side3(&s, i, -w / 2, ((i < 2) ? s.hm : s.wm) / 2, z0);
+    }
+    if (eyeZ > z1) Flat(&s, -s.wm / 2, -s.hm / 2, s.wm / 2, s.hm / 2, z1, col, 100);
+}
+
+/***********************************************************************
+ *              Sitzplaetze: Tisch mit Stuehlen, Stuhl, Hocker
+ ***********************************************************************
+ * Die Draufsicht nennt Stuehle (C_SOFT) und Platte (C_WOOD). Gemalt
+ * werden erst die Stuehle hinter der Tischmitte, dann der Tisch, dann
+ * die Stuehle davor.
+ ***********************************************************************/
+static void _near
+Table3(Piece *p)
+{
+    const SymEl *e;
+    word  pass;
+    sdword a0, b0, a1, b1, ee = DotMm(eyeX, eyeY, p->x, p->y, &p->u),
+          ef = DotMm(eyeX, eyeY, p->x, p->y, &p->v), mid;
+    Boolean front;
+
+    for (pass = 0; pass < 3; pass++) {
+        for (e = syms[p->id].el; e->t != E_END; e++) {
+            if (e->t == E_BOX || (e->f != C_SOFT && e->f != C_WOOD)) continue;
+            a0 = p->wm * ((sdword) e->x1 - 50) / 100;
+            a1 = p->wm * ((sdword) e->x2 - 50) / 100;
+            b0 = p->hm * ((sdword) e->y1 - 50) / 100;
+            b1 = p->hm * ((sdword) e->y2 - 50) / 100;
+            if (e->f == C_WOOD) {
+                if (pass != 1) continue;
+                if (e->t == E_ELL) {
+                    SubBox(p, -40, -40, 40, 40, 0, p->z1 - 30, C_WOOD);
+                    FlatEll(p, a0, b0, a1, b1, p->z1 - 25, C_DARK);
+                    FlatEll(p, a0, b0, a1, b1, p->z1, C_WOOD);
+                } else {
+                    for (mid = 0; mid < 4; mid++) {
+                        sdword la = (mid & 1) ? a1 - 90 : a0 + 40;
+                        sdword lb = (mid & 2) ? b1 - 90 : b0 + 40;
+                        SubBox(p, la, lb, la + 50, lb + 50, 0, p->z1 - 30, C_WOOD);
+                    }
+                    SubBox(p, a0, b0, a1, b1, p->z1 - 35, p->z1, C_WOOD);
+                }
+                continue;
+            }
+            /* Stuhl: naeher am Auge als die Tischmitte? */
+            mid = (a0 + a1) / 2 * (ee / 100) + (b0 + b1) / 2 * (ef / 100);
+            front = mid > 0;
+            if (pass != (front ? 2 : 0)) continue;
+            SubBox(p, a0 + 30, b0 + 30, a1 - 30, b1 - 30, 430, 470, C_SOFT);
+        }
+    }
+}
+
+/***********************************************************************
+ *              Box3
+ ***********************************************************************
+ * ZWECK:       ein Teil, eine Wand oder eine Oeffnung malen.
+ ***********************************************************************/
+static void _near
+Box3(Piece *p)
+{
+    const SymEl *e;
+    word  i, k;
+    sdword w, h = p->z1 - p->z0, d, a0, b0, a1, b1;
+    byte  col;
+    Point q[2];
+
+    if (p->lay == L_WALL) {
+        SubBox(p, -p->wm / 2, -p->hm / 2, p->wm / 2, p->hm / 2, 0, p->z1, C_PAINT);
+        return;
+    }
+    if (p->lay == L_OPEN) {                     /* Tuer, Fenster: beide Seiten */
+        nFront = 0;
+        AddF(FP_RECT, C_WHT, 0, 0, p->wm, h);
+        if (p->id == OPEN_WINDOW) {
+            AddF(FP_RECT, C_WATER, 60, 60, p->wm - 60, h - 60);
+            if (p->wm > 1000) AddF(FP_RECT, C_WHT, p->wm / 2 - 35, 60, p->wm / 2 + 35, h - 60);
+        } else {
+            AddF(FP_RECT, (p->id == DK_OPEN) ? C_GRAY : C_WOOD, 50, 0, p->wm - 50, h - 50);
+        }
+        for (i = 0; i < 2; i++)
+            if (Visible(p, i, p->hm / 2)) Side3(p, i, -p->wm / 2, p->hm / 2, p->z0);
+        return;
+    }
+    k = syms[p->id].front;
+    switch (k) {
+        case FK_TABLE:
+        case FK_TROLLEY: Table3(p); return;
+        case FK_CHAIR:
+            SubBox(p, -p->wm / 2 + 20, -p->hm / 2 + 40, p->wm / 2 - 20, p->hm / 2, 430, 470, C_SOFT);
+            SubBox(p, -p->wm / 2 + 20, -p->hm / 2, p->wm / 2 - 20, -p->hm / 2 + 40, 430, p->z1, C_WOOD);
+            return;
+        case FK_STOOL:
+            SubBox(p, -20, -20, 20, 20, 0, p->z1 - 50, C_DARK);
+            FlatEll(p, -p->wm / 2, -p->hm / 2, p->wm / 2, p->hm / 2, p->z1, C_SOFT);
+            return;
+        case FK_BENCH:
+            SubBox(p, -p->wm / 2, -p->hm / 2, p->wm / 2, -p->hm / 2 + 60, 0, p->z1, C_WOOD);
+            SubBox(p, -p->wm / 2, -p->hm / 2, -p->wm / 2 + 60, p->hm / 2, 0, p->z1, C_WOOD);
+            SubBox(p, -p->wm / 2 + 60, -p->hm / 2 + 60, p->wm / 2, -p->hm * 14 / 100, 0, 460, C_SOFT);
+            SubBox(p, -p->wm / 2 + 60, -p->hm * 14 / 100, -p->wm * 22 / 100, p->hm / 2, 0, 460, C_SOFT);
+            return;
+        case FK_HOOD:
+            SubBox(p, -p->wm / 2, -p->hm / 2, p->wm / 2, p->hm / 2, p->z0, p->z0 + 60, C_GRAY);
+            /* Esse: an der Wand hinten, ueber der Insel in der Mitte */
+            d = (p->id == SYM_ISLE_HOOD) ? -140 : -p->hm / 2;
+            SubBox(p, -140, d, 140, d + 280, p->z0 + 60, p->z1, C_GRAY);
+            return;
+    }
+    /* Seiten: von vorn die Vorderansicht, sonst glatte Wangen */
+    for (i = 0; i < 4; i++) {
+        w = (i < 2) ? p->wm : p->hm;
+        d = ((i < 2) ? p->hm : p->wm) / 2;
+        if (!Visible(p, i, d)) continue;
+        if (p->lay == L_POINT && i) continue;
+        Front(p->id, w, h, i != 0);
+        Side3(p, i, -w / 2, d, p->z0);
+    }
+    if (p->lay == L_POINT || eyeZ <= p->z1) return;
+    /* Deckflaeche; auf Unterschraenken dazu Kochfeld, Spuele ... */
+    col = (p->lay == L_BASE || k == FK_BAR) ? C_TOP : (p->lay == L_FREE || k == FK_BOARD) ? C_WOOD : C_FRONT;
+    if (k == FK_SHAFT) col = C_GRAY;
+    a0 = p->wm / 2;
+    b0 = p->hm / 2;
+    Flat(p, -a0, -b0, a0, b0, p->z1, col, 100);
+    if (p->lay != L_BASE || p->id == SYM_PLAIN) return;
+    for (e = syms[p->id].el + 1; e->t != E_END; e++) {
+        if (e->t > E_LINE || (e->t == E_LINE && e->y1 >= 90)) continue;
+        a0 = p->wm * ((sdword) e->x1 - 50) / 100;
+        a1 = p->wm * ((sdword) e->x2 - 50) / 100;
+        b0 = p->hm * ((sdword) e->y1 - 50) / 100;
+        b1 = p->hm * ((sdword) e->y2 - 50) / 100;
+        if (e->t == E_LINE) {
+            BoxPoint(p, a0, b0, p->z1, &q[0]);
+            BoxPoint(p, a1, b1, p->z1, &q[1]);
+            GrDrawLine(dgs, q[0].P_x, q[0].P_y, q[1].P_x, q[1].P_y);
+        } else if (e->f == C_NONE) {
+            continue;
+        } else if (e->t == E_ELL) {
+            FlatEll(p, a0, b0, a1, b1, p->z1, e->f);
+        } else {
+            Flat(p, a0, b0, a1, b1, p->z1, e->f, 100);
+        }
+    }
+}
+
+/***********************************************************************
+ *              MustPrecede
+ ***********************************************************************
+ * ZWECK:       Reihenfolge zweier Quader.
+ * RUECKGABE:   1: a zuerst, -1: b zuerst, 0: gleichgueltig
+ ***********************************************************************/
+static sword _near
+MustPrecede(Piece *a, Piece *b)
+{
+    FPt *d;
+    word i;
+    sdword dist, ext, e;
+
+    /* Rangfolge fuer alles, was in oder an einer Wand sitzt */
+    if (b->lay == L_OPEN && a->lay == L_WALL && Overlap(a, b) > 5) return 1;
+    if (a->lay == L_OPEN && b->lay == L_WALL && Overlap(a, b) > 5) return -1;
+    /* waagrechte Trennebene */
+    if (a->z1 <= b->z0 + 5) return (eyeZ > b->z0) ? 1 : -1;
+    if (b->z1 <= a->z0 + 5) return (eyeZ > a->z0) ? -1 : 1;
+    /* senkrechte Trennebene laengs einer Kante */
+    for (i = 0; i < 4; i++) {
+        d = (i == 0) ? &a->u : (i == 1) ? &a->v : (i == 2) ? &b->u : &b->v;
+        dist = DotMm(b->x, b->y, a->x, a->y, d);
+        ext = HalfExt(a, d);
+        if (AbsL(dist) < ext + HalfExt(b, d) - 8) continue;
+        e = DotMm(eyeX, eyeY, a->x, a->y, d);
+        if (dist < 0) e = -e;
+        return (e > ext) ? 1 : -1;              /* Auge auf der Seite von b? */
+    }
+    /* sie durchdringen sich */
+    if (a->lay == L_POINT && b->lay != L_WALL) return 1;
+    if (b->lay == L_POINT && a->lay != L_WALL) return -1;
+    if (a->lay == L_POINT) return -1;
+    if (b->lay == L_POINT) return 1;
+    dist = DotMm(b->x, b->y, a->x, a->y, &camF);        /* > 0: b ist weiter weg */
+    return (dist > 0) ? -1 : (dist < 0) ? 1 : 0;
+}
+
+/***********************************************************************
+ *              Boxes
+ ***********************************************************************
+ * ZWECK:       Quader zusammenstellen: Teile und Waende nach pieces[],
+ *              dann Auge und Bildausschnitt festlegen.
+ * RUECKGABE:   FALSE, wenn nichts zu sehen ist
+ ***********************************************************************/
+static Boolean _near
+Boxes(void)
+{
+    word   i, k, n;
+    Piece  *p, *q;
+    sdword minX = 0x7fffffff, maxX = -0x7fffffff, minY = 0x7fffffff, maxY = -0x7fffffff,
+           cx, cy, dx, dy, px, py, r;
+    WWFixedAsDWord ang;
+
+    CollectWalls();
+    CollectPieces();
+    /* Eckschrank: zwei Quader statt eines Quadrats */
+    n = nPieces;
+    for (i = 0; i < n && nPieces < MAXPIECE; i++) {
+        p = &pieces[i];
+        if (p->lay != L_BASE || syms[p->id].front != FK_CORNER) continue;
+        q = &pieces[nPieces++];
+        *q = *p;
+        p->id = q->id = SYM_PLAIN;
+        dx = p->wm / 3;                         /* freie Ecke vorn rechts */
+        dy = p->hm / 3;
+        /* p: ganze Breite, hintere zwei Drittel */
+        p->x -= MulDir(dy / 2, p->v.x);
+        p->y -= MulDir(dy / 2, p->v.y);
+        p->hm -= dy;
+        /* q: vorderes Drittel, linke zwei Drittel */
+        q->x += MulDir(dy, q->v.x) - MulDir(dx / 2, q->u.x);
+        q->y += MulDir(dy, q->v.y) - MulDir(dx / 2, q->u.y);
+        q->wm -= dx;
+        q->hm = dy;
+    }
+    for (i = 0; wall3 && i < nWalls && nPieces < MAXPIECE; i++) {
+        p = &pieces[nPieces++];
+        WallPiece(i, p);
+        p->wm += p->hm;                         /* bis zur Aussenkante der Ecke */
+    }
+    if (!nPieces) return FALSE;
+
+    /* Ausdehnung im Grundriss */
+    for (i = 0; i < nPieces; i++) {
+        static const FPt ex = { 0x10000, 0 }, ey = { 0, 0x10000 };
+        p = &pieces[i];
+        dx = HalfExt(p, (FPt *) &ex);
+        dy = HalfExt(p, (FPt *) &ey);
+        if (p->x - dx < minX) minX = p->x - dx;
+        if (p->x + dx > maxX) maxX = p->x + dx;
+        if (p->y - dy < minY) minY = p->y - dy;
+        if (p->y + dy > maxY) maxY = p->y + dy;
+    }
+    cx = (minX + maxX) / 2;
+    cy = (minY + maxY) / 2;
+    r = ((maxX - minX) + (maxY - minY)) * 9 / 10 + 2000;
+    /* Auge auf einem Kreis um die Kueche; Winkel 0 = von unten (Sueden) */
+    ang = MakeWWFixed(ang3);
+    camF.x = -(sdword) GrQuickSine(ang);
+    camF.y = -(sdword) GrQuickCosine(ang);
+    camR.x = -(sdword) camF.y;
+    camR.y = camF.x;
+    camSin = GrQuickSine(MakeWWFixed(tilt3));
+    camCos = GrQuickCosine(MakeWWFixed(tilt3));
+    tgtX = cx; tgtY = cy; tgtZ = 1000;
+    eyeX = tgtX - MulDir(MulDir(r, camCos), camF.x);
+    eyeY = tgtY - MulDir(MulDir(r, camCos), camF.y);
+    eyeZ = tgtZ + MulDir(r, camSin);
+
+    /* Waende vor der Kueche niedrig machen, Oeffnungen darin weglassen */
+    for (i = 0; i < nPieces; ) {
+        p = &pieces[i];
+        if (p->lay == L_WALL || p->lay == L_OPEN) {
+            px = DotMm(eyeX, eyeY, p->x, p->y, &p->v);
+            py = DotMm(cx, cy, p->x, p->y, &p->v);
+            if ((px < 0) != (py < 0) || !wall3) {
+                if (p->lay == L_OPEN) {         /* Luecke schliessen */
+                    for (k = i; k + 1 < nPieces; k++) pieces[k] = pieces[k + 1];
+                    nPieces--;
+                    continue;
+                }
+                p->z1 = 60;
+            }
+        }
+        i++;
+    }
+
+    /* Bildausschnitt: Ecken aller Quader projizieren */
+    prMinX = prMinY = 0x7fffffff;
+    prMaxX = prMaxY = -0x7fffffff;
+    for (i = 0; i < nPieces; i++) {
+        p = &pieces[i];
+        for (k = 0; k < 8; k++) {
+            dx = (k & 1) ? p->wm / 2 : -p->wm / 2;
+            dy = (k & 2) ? p->hm / 2 : -p->hm / 2;
+            Project(p->x + MulDir(dx, p->u.x) + MulDir(dy, p->v.x),
+                    p->y + MulDir(dx, p->u.y) + MulDir(dy, p->v.y),
+                    (k & 4) ? p->z1 : p->z0, &px, &py);
+            if (px < prMinX) prMinX = px;
+            if (px > prMaxX) prMaxX = px;
+            if (py < prMinY) prMinY = py;
+            if (py > prMaxY) prMaxY = py;
+        }
+    }
+    return prMaxX > prMinX && prMaxY > prMinY;
+}
+
+/***********************************************************************
+ *              Draw3D
+ ***********************************************************************
+ * ZWECK:       ganze Kueche in ein Feld von w x h Punkten zeichnen.
+ * RUECKGABE:   FALSE, wenn das Blatt noch leer ist
+ ***********************************************************************/
+static Boolean
+Draw3D(GStateHandle gs, word w, word h)
+{
+    static byte drawn[MAXPIECE];
+    word   i, j, step, pick;
+    sword  r;
+    sdword farD, d;
+    Piece  floor;
+    word   fi;
+
+    if (!gBody || !Boxes()) return FALSE;
+    dgs = gs;
+    prCx = w / 2;
+    prCy = h / 2;
+    /* das engere der beiden Masse bestimmt die Vergroesserung */
+    if ((prMaxX - prMinX) * (h - 12) > (prMaxY - prMinY) * (w - 12)) {
+        prNum = w - 12;
+        prDen = prMaxX - prMinX;
+    } else {
+        prNum = h - 12;
+        prDen = prMaxY - prMinY;
+    }
+    GrSetLineWidth(gs, 0);
+    GrSetAreaMaskSys(gs, SDM_100);
+    GrSetLineMaskSys(gs, SDM_100);
+    GrSetLineColor(gs, CF_RGB, 40, 40, 40);
+
+    /* Fussboden: das Rechteck um alle Waende */
+    if (wall3 && nWalls > 2) {
+        sdword x0 = 0x7fffffff, x1 = -0x7fffffff, y0 = 0x7fffffff, y1 = -0x7fffffff, v;
+
+        for (fi = 0; fi < nWalls; fi++)
+            for (i = 0; i < 2; i++) {
+                v = MmFromPt(i ? walls[fi].a.x : walls[fi].b.x);
+                if (v < x0) x0 = v;
+                if (v > x1) x1 = v;
+                v = MmFromPt(i ? walls[fi].a.y : walls[fi].b.y);
+                if (v < y0) y0 = v;
+                if (v > y1) y1 = v;
+            }
+        floor.u.x = floor.v.y = 0x10000;
+        floor.u.y = floor.v.x = 0;
+        floor.x = (x0 + x1) / 2;
+        floor.y = (y0 + y1) / 2;
+        Flat(&floor, x0 - floor.x, y0 - floor.y, x1 - floor.x, y1 - floor.y, 0, C_FLOOR, 100);
+    }
+
+    /* wer muss vor wem gezeichnet werden? */
+    memset(before, 0, sizeof(before));
+    memset(drawn, 0, sizeof(drawn));
+    for (i = 0; i < nPieces; i++)
+        for (j = 0; j < i; j++) {
+            r = MustPrecede(&pieces[i], &pieces[j]);
+            if (r > 0) before[j][i >> 3] |= 1 << (i & 7);
+            if (r < 0) before[i][j >> 3] |= 1 << (j & 7);
+        }
+    for (step = 0; step < nPieces; step++) {
+        /* ein Quader, vor dem nichts Offenes mehr kommt; gibt es keinen
+         * (Teile verdecken sich im Kreis), der entfernteste */
+        pick = MAXPIECE;
+        farD = -0x7fffffff;
+        for (i = 0; i < nPieces; i++) {
+            if (drawn[i]) continue;
+            for (j = 0; j < nPieces; j++)
+                if (!drawn[j] && (before[i][j >> 3] & (1 << (j & 7)))) break;
+            if (j == nPieces) { pick = i; break; }
+            d = DotMm(pieces[i].x, pieces[i].y, eyeX, eyeY, &camF);
+            if (d > farD) { farD = d; pick = i; }
+        }
+        drawn[pick] = 1;
+        Box3(&pieces[pick]);
+    }
+    return TRUE;
+}
+
+/***********************************************************************
+ *              Fenster "3D-Ansicht"
+ ***********************************************************************/
+@method GDreiClass, MSG_VIS_RECALC_SIZE
+{
+    return MAKE_SIZE_DWORD(DREI_W, DREI_H);
+}
+
+@method GDreiClass, MSG_VIS_DRAW
+{
+    Draw3D(gstate, DREI_W, DREI_H);
+}
+
+static void _near
+Redraw3D(void)
+{
+    @send GPDContent::MSG_VIS_INVALIDATE();
+}
+
+/* Fenster oeffnen; war es schon offen, neu zeichnen */
+@method GProcessClass, MSG_GP_OPEN_3D
+{
+    @call GP3DDialog::MSG_GEN_INTERACTION_INITIATE();
+    Redraw3D();
+}
+
+@method GProcessClass, MSG_GP_3D_REDRAW { Redraw3D(); }
+
+/* Knoepfe "links" und "rechts": 15 Grad weiter um die Kueche */
+@method GProcessClass, MSG_GP_3D_LEFT  { ang3 = (ang3 + 345) % 360; Redraw3D(); }
+@method GProcessClass, MSG_GP_3D_RIGHT { ang3 = (ang3 + 15) % 360; Redraw3D(); }
+@method GProcessClass, MSG_GP_3D_TILT  { tilt3 = selection; Redraw3D(); }
+@method GProcessClass, MSG_GP_3D_OPTS  { wall3 = (selectedBooleans != 0); Redraw3D(); }
+
+/***********************************************************************
+ *              MSG_GP_3D_INSERT
+ ***********************************************************************
+ * ZWECK:       Bild in die Mitte des sichtbaren Ausschnitts setzen, damit
+ *              es mitgedruckt werden kann.
+ * VORGEHEN:    Das Bild wird als GString in die Dokumentdatei gezeichnet,
+ *              viermal so fein wie das Blatt, und einem GString-Objekt
+ *              der GrObj-Bibliothek uebergeben. Es laesst sich wie jede
+ *              Grafik verschieben und in der Groesse aendern.
+ ***********************************************************************/
+@method GProcessClass, MSG_GP_3D_INSERT
+{
+    VMFileHandle  file;
+    VMBlockHandle vb;
+    GStateHandle  gs;
+    GrObjInitializeData gi;
+    Boolean ok;
+    FPt   c;
+    optr  obj;
+
+    if (!gBody) return;
+    file = (VMFileHandle) MemGetInfo(OptrToHandle(gBody), MGIT_OWNER_OR_VM_FILE_HANDLE);
+    gs = GrCreateGString(file, GST_VMEM, &vb);
+    GrApplyScale(gs, 0x4000, 0x4000);           /* 1/4 */
+    ok = Draw3D(gs, PIC_W * 4, PIC_H * 4);
+    GrEndGString(gs);
+    GrDestroyGString(gs, 0, ok ? GSKT_LEAVE_DATA : GSKT_KILL_DATA);
+    if (!ok) { Tell(@StrEmpty); return; }
+
+    VisibleCenter(&c);
+    UndoBegin(@UndoDrei);
+    MakeBegin();
+    Deselect();
+    obj = @call gBody::MSG_GB_INSTANTIATE_GROBJ((ClassStruct *) &GStringClass);
+    memset(&gi, 0, sizeof(gi));
+    gi.GOID_position.PDF_x.DWF_int = (sword) IntegerOf(c.x) - PIC_W / 2;
+    gi.GOID_position.PDF_y.DWF_int = (sword) IntegerOf(c.y) - PIC_H / 2;
+    WW(gi.GOID_width) = MakeWWFixed(PIC_W);
+    WW(gi.GOID_height) = MakeWWFixed(PIC_H);
+    @call obj::MSG_GO_INITIALIZE(&gi);
+    @call obj::MSG_GSO_SET_GSTRING(0, vb);      /* 0: schon in dieser Datei */
+    /* Flaeche nicht durchsichtig, sonst fuellt der GString nichts */
+    SetStyle(obj, C_WHT, C_BLK, HAIRLINE, LE_BUTTCAP, 0, 0);
+    @call obj::MSG_GO_NOTIFY_GROBJ_VALID();
+    @call gBody::MSG_GB_ADD_GROBJ_THEN_DRAW(obj, GOBAGOR_LAST | GOBAGOF_DRAW_LIST_POSITION);
+    MakeEnd();
+    UndoEnd();
+    SetTool(T_NONE);                            /* gleich verschieben koennen */
+    @call obj::MSG_GO_BECOME_SELECTED(HUM_MANUAL);
+}
+
+#pragma code_seg()

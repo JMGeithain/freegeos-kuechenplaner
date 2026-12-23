@@ -1,0 +1,496 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Kuechenplaner 1.0 fuer FreeGEOS
+ *  DATEI:     gfront.goh  -  Hoehen, Farben und Vorderansichten
+ *
+ *  Front() beschreibt, wie ein Teil von vorn aussieht: als Liste von
+ *  Rechtecken, Ellipsen und Linien in Millimetern. Aus derselben Liste
+ *  entstehen die Wandansicht (gwand.goh), die Vorderseiten der 3D-Ansicht
+ *  (gdrei.goh) und die kleine Vorschau im Auswahlfenster.
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  2026 (c) Johannes Moeller, Syhra
+ *
+ ***********************************************************************/
+
+#pragma code_seg("FrontCode")
+
+#define PLINTH      100         /* Hoehe des Sockels in mm */
+#define TOPTHICK    40          /* Dicke der Arbeitsplatte in mm */
+#define MAXFP       30          /* Formen einer Vorderansicht */
+
+/* Farben fuer Fronten und Arbeitsplatte zur Auswahl; die Reihenfolge
+ * gehoert zu GPFrontList und GPTopList in gplan.goh */
+#define NFRONT      8
+#define NTOP        6
+static const byte frontRGB[NFRONT][3] = {
+    { 250, 250, 246 }, { 244, 232, 204 }, { 200, 204, 208 }, { 92, 98, 106 },
+    { 168, 196, 176 }, { 120, 156, 196 }, { 214, 170, 116 }, { 196, 72, 64 } };
+static const byte topRGB[NTOP][3] = {
+    { 214, 176, 124 }, { 150, 104, 66 }, { 236, 236, 232 }, { 176, 176, 172 },
+    { 74, 76, 80 }, { 216, 198, 170 } };
+
+/* ein Teil der Vorderansicht; Nullpunkt links unten, z nach oben */
+#define FP_RECT     0
+#define FP_ELL      1
+#define FP_LINE     2
+typedef struct {
+    byte  t;                    /* FP_... */
+    byte  col;                  /* Farbe C_... */
+    sword x0, z0, x1, z1;       /* Millimeter */
+} FPart;
+
+static FPart frontPart[MAXFP];
+static word  nFront;
+
+/***********************************************************************
+ *              GetColor
+ ***********************************************************************
+ * ZWECK:       Farbe C_... als Rot, Gruen, Blau; Front und Arbeitsplatte
+ *              nach der Wahl im Menue.
+ * PARAMETER:   shade  Helligkeit in Prozent (3D-Ansicht), sonst 100
+ ***********************************************************************/
+static void
+GetColor(byte c, word shade, byte *out)
+{
+    const byte *q = rgb[c];
+    word i;
+
+    if (c == C_FRONT) q = frontRGB[frontCol];
+    if (c == C_TOP)   q = topRGB[topCol];
+    for (i = 0; i < 3; i++) out[i] = (byte) ((word) q[i] * shade / 100);
+}
+
+/***********************************************************************
+ *              PieceZ
+ ***********************************************************************
+ * ZWECK:       Unter- und Oberkante eines Teils in Millimetern. Steht in
+ *              syms[] eine Hoehe, gilt sie; sonst richten sich Unter-,
+ *              Hoch- und Haengeschraenke nach den Hoehen des Dokuments.
+ *              Dadurch schliessen Hoch- und Haengeschraenke oben buendig.
+ ***********************************************************************/
+static void
+PieceZ(word id, sdword *z0, sdword *z1)
+{
+    const SymDef *s = &syms[id];
+
+    *z0 = (sdword) s->z * 10;
+    *z1 = *z0 + (sdword) s->high * 10;
+    if (s->lay == L_UP && !s->z) *z0 = upMm;
+    if (!s->high) *z1 = (s->lay == L_BASE) ? workMm : upMm + upHighMm;
+    if (*z1 < *z0 + 40) *z1 = *z0 + 40;
+}
+
+/* eine Form anhaengen */
+static void
+AddF(byte t, byte col, sdword x0, sdword z0, sdword x1, sdword z1)
+{
+    FPart *f;
+
+    if (nFront >= MAXFP) return;
+    f = &frontPart[nFront++];
+    f->t = t; f->col = col;
+    f->x0 = (sword) x0; f->z0 = (sword) z0;
+    f->x1 = (sword) x1; f->z1 = (sword) z1;
+}
+
+/* eine oder zwei Tueren nebeneinander; der Griff sitzt an der
+ * Schliesskante, bei Unterschraenken oben, bei Haengeschraenken unten */
+static void _near
+Doors(byte col, sdword w, sdword z0, sdword z1, Boolean gripTop)
+{
+    word i, n = (w > 600) ? 2 : 1;
+    sdword x, dw = w / n, g, gz;
+
+    for (i = 0; i < n; i++) {
+        x = i * dw;
+        AddF(FP_RECT, col, x, z0, x + dw, z1);
+        g = (n == 2 && i == 0) ? x + dw - 50 : x + 30;      /* linker Griffrand */
+        if (n == 1) g = x + dw - 50;
+        gz = gripTop ? z1 - 190 : z0 + 40;
+        AddF(FP_RECT, C_DARK, g, gz, g + 18, gz + 150);
+    }
+}
+
+/* n Auszuege oder Schubladen uebereinander, mit Griffleisten */
+static void _near
+Drawers(sdword w, sdword z0, sdword z1, word n)
+{
+    word i;
+    sdword dh = (z1 - z0) / n, z, g = w / 4;
+
+    for (i = 0; i < n; i++) {
+        z = z0 + (sdword) i * dh;
+        AddF(FP_RECT, C_FRONT, 0, z, w, (i + 1 == n) ? z1 : z + dh);
+        AddF(FP_RECT, C_DARK, g, z + dh - 45, w - g, z + dh - 27);
+    }
+}
+
+/* Backofen oder Mikrowelle: Rahmen, Scheibe, Griff, Knebel */
+static void _near
+Oven(sdword w, sdword z0, sdword z1)
+{
+    AddF(FP_RECT, C_GRAY, 0, z0, w, z1);
+    AddF(FP_RECT, C_DARK, 60, z0 + 50, w - 60, z1 - 150);
+    AddF(FP_RECT, C_WHT, 60, z1 - 135, w - 60, z1 - 115);
+    AddF(FP_ELL, C_DARK, 60, z1 - 85, 100, z1 - 45);
+    AddF(FP_ELL, C_DARK, w - 100, z1 - 85, w - 60, z1 - 45);
+    AddF(FP_RECT, C_DARK, w / 2 - 70, z1 - 80, w / 2 + 70, z1 - 45);
+}
+
+static void _near
+Micro(sdword w, sdword z0, sdword z1)
+{
+    AddF(FP_RECT, C_GRAY, 0, z0, w, z1);
+    AddF(FP_RECT, C_DARK, 40, z0 + 40, w - 170, z1 - 40);
+    AddF(FP_ELL, C_DARK, w - 115, z0 + 60, w - 55, z0 + 120);
+}
+
+/* Platte auf zwei Beinen */
+static void _near
+TableFront(sdword w, sdword x0, sdword x1, sdword h)
+{
+    AddF(FP_RECT, C_WOOD, x0 + w / 20, 0, x0 + w / 20 + 50, h - 40);
+    AddF(FP_RECT, C_WOOD, x1 - w / 20 - 50, 0, x1 - w / 20, h - 40);
+    AddF(FP_RECT, C_WOOD, x0, h - 40, x1, h);
+}
+
+/***********************************************************************
+ *              Front
+ ***********************************************************************
+ * ZWECK:       Vorderansicht eines Teils nach frontPart[] schreiben.
+ * PARAMETER:   id   Nummer in syms[]
+ *              w    Breite in mm
+ *              h    Hoehe in mm (Oberkante minus Unterkante)
+ *              side FALSE von vorn, TRUE von der Seite (glatte Wange)
+ ***********************************************************************/
+static void
+Front(word id, sdword w, sdword h, Boolean side)
+{
+    byte k = syms[id].front, lay = syms[id].lay;
+    sdword top = h - TOPTHICK, m;
+
+    nFront = 0;
+    /* ---- Unterschraenke: Sockel, Korpus, Arbeitsplatte ---- */
+    if (lay == L_BASE) {
+        AddF(FP_RECT, C_DARK, 0, 0, w, PLINTH);
+        if (side && k != FK_CORNER) k = FK_PLAIN;
+        switch (k) {
+            case FK_DRWDOOR:
+                Doors(C_FRONT, w, PLINTH, top - 150, TRUE);
+                AddF(FP_RECT, C_FRONT, 0, top - 150, w, top);
+                AddF(FP_RECT, C_DARK, w / 4, top - 45, w - w / 4, top - 27);
+                break;
+            case FK_DOOR: Doors(C_FRONT, w, PLINTH, top, TRUE); break;
+            case FK_PULL: Drawers(w, PLINTH, top, 3); break;
+            case FK_DRW:  Drawers(w, PLINTH, top, 5); break;
+            case FK_CORNER:                     /* Tuer auf der freien Seite */
+                m = (w > 700) ? 600 : w - w / 3;
+                AddF(FP_RECT, C_FRONT, 0, PLINTH, m, top);
+                AddF(FP_RECT, C_FRONT, m, PLINTH, w, top);
+                AddF(FP_RECT, C_DARK, w - 50, top - 190, w - 32, top - 40);
+                break;
+            case FK_OPEN:
+                AddF(FP_RECT, C_WOOD, 0, PLINTH, w, top);
+                AddF(FP_LINE, C_BLK, 0, PLINTH + (top - PLINTH) / 3, w, PLINTH + (top - PLINTH) / 3);
+                AddF(FP_LINE, C_BLK, 0, top - (top - PLINTH) / 3, w, top - (top - PLINTH) / 3);
+                break;
+            case FK_OVEN: Oven(w, PLINTH + 60, top); break;
+            case FK_DISH:
+                AddF(FP_RECT, C_FRONT, 0, PLINTH, w, top - 110);
+                AddF(FP_RECT, C_GRAY, 0, top - 110, w, top);
+                AddF(FP_RECT, C_DARK, w / 4, top - 165, w - w / 4, top - 147);
+                break;
+            case FK_WASH:
+                AddF(FP_RECT, C_WHT, 0, PLINTH - 60, w, top);
+                AddF(FP_LINE, C_BLK, 0, top - 120, w, top - 120);
+                m = w / 3;
+                AddF(FP_ELL, C_GRAY, w / 2 - m, top / 2 - m, w / 2 + m, top / 2 + m);
+                AddF(FP_ELL, C_WATER, w / 2 - m * 3 / 4, top / 2 - m * 3 / 4,
+                     w / 2 + m * 3 / 4, top / 2 + m * 3 / 4);
+                AddF(FP_ELL, C_DARK, w - 110, top - 90, w - 60, top - 40);
+                break;
+            default:
+                AddF(FP_RECT, C_FRONT, 0, PLINTH, w, top);
+        }
+        AddF(FP_RECT, C_TOP, 0, top, w, h);
+        /* was auf der Platte steht: Kochfeld oder Armatur */
+        if (IsHob(id)) AddF(FP_RECT, C_DARK, w / 2 - ((w > 900) ? 400 : w * 9 / 20), h,
+                            w / 2 + ((w > 900) ? 400 : w * 9 / 20), h + 12);
+        if (IsSink(id)) {
+            m = (w > 1200 || syms[id].el == eSink) ? w / 4 : w / 2;
+            AddF(FP_RECT, C_GRAY, m - 12, h, m + 12, h + 260);
+            AddF(FP_RECT, C_GRAY, m - 12, h + 236, m + 130, h + 260);
+        }
+        return;
+    }
+    /* ---- glatte Seiten ---- */
+    if (side && lay != L_POINT && k != FK_TABLE && k != FK_HOOD && k != FK_BAR) {
+        AddF(FP_RECT, (lay == L_FREE) ? C_WOOD : C_FRONT, 0, 0, w, h);
+        return;
+    }
+    switch (k) {
+        /* ---- Hochschraenke ---- */
+        case FK_TALL:
+            AddF(FP_RECT, C_DARK, 0, 0, w, PLINTH);
+            m = (h > 1700) ? workMm - TOPTHICK : h;
+            if (m < h) Doors(C_FRONT, w, m, h, FALSE);
+            Doors(C_FRONT, w, PLINTH, m, TRUE);
+            break;
+        case FK_TOVEN:
+        case FK_TMICRO:
+            AddF(FP_RECT, C_DARK, 0, 0, w, PLINTH);
+            m = workMm - TOPTHICK;
+            Drawers(w, PLINTH, m, 2);
+            Oven(w, m, m + 600);
+            if (k == FK_TMICRO) {
+                Micro(w, m + 600, m + 980);
+                m += 380;
+            }
+            Doors(C_FRONT, w, m + 600, h, FALSE);
+            break;
+        case FK_FRIDGE:
+            AddF(FP_RECT, C_WHT, 0, 0, w, h);
+            AddF(FP_LINE, C_BLK, 0, h * 2 / 5, w, h * 2 / 5);
+            AddF(FP_RECT, C_DARK, 35, h * 2 / 5 + 60, 55, h * 2 / 5 + 460);
+            AddF(FP_RECT, C_DARK, 35, h * 2 / 5 - 360, 55, h * 2 / 5 - 60);
+            break;
+        case FK_SBS:
+            AddF(FP_RECT, C_GRAY, 0, 0, w, h);
+            AddF(FP_LINE, C_BLK, w * 2 / 5, 0, w * 2 / 5, h);
+            AddF(FP_RECT, C_DARK, w * 2 / 5 - 50, h / 3, w * 2 / 5 - 30, h * 3 / 4);
+            AddF(FP_RECT, C_DARK, w * 2 / 5 + 30, h / 3, w * 2 / 5 + 50, h * 3 / 4);
+            AddF(FP_RECT, C_DARK, w / 10, h / 2, w * 3 / 10, h * 2 / 3);
+            break;
+        /* ---- Haengeschraenke ---- */
+        case FK_UDOOR:
+        case FK_UCORNER: Doors(C_FRONT, w, 0, h, FALSE); break;
+        case FK_GLASS:
+            Doors(C_FRONT, w, 0, h, FALSE);
+            m = (w > 600) ? w / 2 : w;
+            AddF(FP_RECT, C_WATER, 70, 70, m - 70, h - 70);
+            if (m < w) AddF(FP_RECT, C_WATER, m + 70, 70, w - 70, h - 70);
+            break;
+        case FK_FLAP:
+            AddF(FP_RECT, C_FRONT, 0, 0, w, h / 2);
+            AddF(FP_RECT, C_FRONT, 0, h / 2, w, h);
+            AddF(FP_RECT, C_DARK, w / 4, 25, w - w / 4, 43);
+            AddF(FP_RECT, C_DARK, w / 4, h / 2 + 25, w - w / 4, h / 2 + 43);
+            break;
+        case FK_UOPEN:
+            AddF(FP_RECT, C_WOOD, 0, 0, w, h);
+            AddF(FP_LINE, C_BLK, 0, h / 3, w, h / 3);
+            AddF(FP_LINE, C_BLK, 0, h * 2 / 3, w, h * 2 / 3);
+            break;
+        case FK_UHOOD:
+            AddF(FP_RECT, C_GRAY, 0, 0, w, 60);
+            Doors(C_FRONT, w, 60, h, FALSE);
+            break;
+        case FK_UMICRO:
+            m = (h > 500) ? 380 : h - 80;
+            Micro(w, 0, m);
+            AddF(FP_RECT, C_FRONT, 0, m, w, h);
+            break;
+        case FK_HOOD:                           /* Schirm und Esse */
+            m = (w > 400) ? 140 : w / 3;
+            AddF(FP_RECT, C_GRAY, w / 2 - m, 60, w / 2 + m, h);
+            AddF(FP_RECT, C_GRAY, 0, 0, w, 60);
+            break;
+        /* ---- Essplatz ---- */
+        case FK_TABLE:
+            /* gezeichnet wird die Platte; rundherum stehen die Stuehle */
+            m = (syms[id].el == eRund4) ? w * 18 / 100 : 0;
+            TableFront(w, m, w - m, h);
+            break;
+        case FK_BAR:
+            AddF(FP_RECT, C_FRONT, 0, 0, w, h - 40);
+            AddF(FP_RECT, C_TOP, 0, h - 40, w, h);
+            break;
+        case FK_TROLLEY:
+            AddF(FP_RECT, C_WOOD, 0, 120, 30, h);
+            AddF(FP_RECT, C_WOOD, w - 30, 120, w, h);
+            AddF(FP_RECT, C_WOOD, 0, 200, w, 230);
+            AddF(FP_RECT, C_WOOD, 0, h - 30, w, h);
+            AddF(FP_ELL, C_DARK, 0, 0, 100, 100);
+            AddF(FP_ELL, C_DARK, w - 100, 0, w, 100);
+            break;
+        case FK_STOOL:
+            AddF(FP_RECT, C_DARK, w / 2 - 20, 30, w / 2 + 20, h - 60);
+            AddF(FP_RECT, C_DARK, 0, 0, w, 30);
+            AddF(FP_RECT, C_SOFT, 0, h - 60, w, h);
+            break;
+        case FK_CHAIR:
+            AddF(FP_RECT, C_WOOD, 0, 0, 40, h);
+            AddF(FP_RECT, C_WOOD, w - 40, 0, w, h);
+            AddF(FP_RECT, C_WOOD, 0, h - 200, w, h);
+            AddF(FP_RECT, C_SOFT, 0, 420, w, 470);
+            break;
+        case FK_BENCH:
+            AddF(FP_RECT, C_WOOD, 0, 0, w, h);
+            AddF(FP_RECT, C_SOFT, 0, 420, w, 480);
+            break;
+        /* ---- Anschluesse ---- */
+        case FK_SOCKET2:
+            AddF(FP_RECT, C_WHT, 0, 0, w, h);
+            AddF(FP_ELL, C_GRAY, w / 20, h / 10, w / 2 - w / 20, h - h / 10);
+            AddF(FP_ELL, C_GRAY, w / 2 + w / 20, h / 10, w - w / 20, h - h / 10);
+            break;
+        case FK_SOCKET:
+            AddF(FP_RECT, C_WHT, 0, 0, w, h);
+            AddF(FP_ELL, C_GRAY, w / 5, h / 10, w - w / 5, h - h / 10);
+            break;
+        case FK_SWITCH:
+            AddF(FP_RECT, C_WHT, 0, 0, w, h);
+            AddF(FP_LINE, C_BLK, 0, h / 2, w, h / 2);
+            break;
+        case FK_POWER:
+            AddF(FP_RECT, C_YELL, 0, 0, w, h);
+            AddF(FP_LINE, C_BLK, w * 2 / 3, h, w / 3, 0);
+            break;
+        case FK_LAMP:
+            AddF(FP_ELL, C_YELL, 0, 0, w, h);
+            AddF(FP_LINE, C_BLK, 0, 0, w, h);
+            AddF(FP_LINE, C_BLK, 0, h, w, 0);
+            break;
+        case FK_WATER:
+            AddF(FP_ELL, C_WARM, 0, 0, w * 2 / 5, h);
+            AddF(FP_ELL, C_COLD, w * 3 / 5, 0, w, h);
+            break;
+        case FK_DRAIN:
+            AddF(FP_ELL, C_GRAY, 0, 0, w, h);
+            AddF(FP_ELL, C_DARK, w / 4, h / 4, w - w / 4, h - h / 4);
+            break;
+        case FK_GAS:
+            AddF(FP_RECT, C_YELL, 0, 0, w, h);
+            AddF(FP_ELL, C_WHT, w / 5, h / 5, w - w / 5, h - h / 5);
+            break;
+        case FK_VENT:
+            AddF(FP_RECT, C_WHT, 0, 0, w, h);
+            for (m = 1; m < 5; m++) AddF(FP_LINE, C_BLK, 0, h * m / 5, w, h * m / 5);
+            break;
+        case FK_RAD:
+            AddF(FP_RECT, C_WHT, 0, 0, w, h);
+            for (m = 1; m < 10; m++)
+                AddF(FP_LINE, C_BLK, w * m / 10, 0, w * m / 10, h);
+            break;
+        case FK_SHAFT: AddF(FP_RECT, C_GRAY, 0, 0, w, h); break;
+        case FK_BOARD: AddF(FP_RECT, C_WOOD, 0, 0, w, h); break;
+        default:       AddF(FP_RECT, C_WHT, 0, 0, w, h);
+    }
+}
+
+/***********************************************************************
+ *              Vorschau im Auswahlfenster: links Draufsicht, rechts
+ *              Vorderansicht (laeuft im Prozess-Thread)
+ ***********************************************************************/
+
+/* Flaechenfarbe eines GState setzen */
+static void
+AreaRGB(GStateHandle gs, byte c, word shade)
+{
+    byte q[3];
+
+    GetColor(c, shade, q);
+    GrSetAreaColor(gs, CF_RGB, q[0], q[1], q[2]);
+}
+
+/* Draufsicht mit linker oberer Ecke x0, y0 und Groesse w x h */
+static void _near
+DrawPlan(GStateHandle gs, word id, sword x0, sword y0, sword w, sword h)
+{
+    const SymEl *e;
+    sword x1, y1, x2, y2, r;
+    word  k;
+
+    for (e = syms[id].el; e->t != E_END; e++) {
+        /* Prozent -> Bildpunkte */
+        x1 = x0 + (sword) ((sdword) w * e->x1 / 100);
+        x2 = x0 + (sword) ((sdword) w * e->x2 / 100);
+        y1 = y0 + (sword) ((sdword) h * e->y1 / 100);
+        y2 = y0 + (sword) ((sdword) h * e->y2 / 100);
+        r = (x2 - x1 < y2 - y1 ? x2 - x1 : y2 - y1) / 4 + 1;
+        /* erst die Flaeche, dann der Umriss */
+        if (e->t < E_LINE && e->f != C_NONE) {
+            GrSetAreaColor(gs, CF_RGB, rgb[e->f][0], rgb[e->f][1], rgb[e->f][2]);
+            if (e->t == E_RECT) GrFillRect(gs, x1, y1, x2, y2);
+            else if (e->t == E_ELL) GrFillEllipse(gs, x1, y1, x2, y2);
+            else GrFillRoundRect(gs, x1, y1, x2, y2, r);
+        }
+        GrSetLineStyle(gs, (e->t >= E_DASH) ? LS_DASHED : LS_SOLID, 0, NULL, 0);
+        switch (e->t) {
+            case E_DASH:
+            case E_RECT:  GrDrawRect(gs, x1, y1, x2, y2); break;
+            case E_ROUND: GrDrawRoundRect(gs, x1, y1, x2, y2, r); break;
+            case E_ELL:   GrDrawEllipse(gs, x1, y1, x2, y2); break;
+            case E_DLINE:
+            case E_LINE:  GrDrawLine(gs, x1, y1, x2, y2); break;
+            case E_ACROSS:
+                for (k = 1; k <= e->f; k++) {
+                    r = x1 + (sword) ((sdword) (x2 - x1) * k / (e->f + 1));
+                    GrDrawLine(gs, r, y1, r, y2);
+                }
+                break;
+        }
+    }
+    GrSetLineStyle(gs, LS_SOLID, 0, NULL, 0);
+}
+
+/* Vorderansicht: x0 links, yb Unterkante, num/den = Bildpunkte je mm */
+static void _near
+DrawFront(GStateHandle gs, sword x0, sword yb, dword num, dword den)
+{
+    word  i;
+    FPart *f;
+    sword x1, x2, y1, y2;
+
+    for (i = 0; i < nFront; i++) {
+        f = &frontPart[i];
+        x1 = x0 + (sword) ((sdword) f->x0 * (sdword) num / (sdword) den);
+        x2 = x0 + (sword) ((sdword) f->x1 * (sdword) num / (sdword) den);
+        y1 = yb - (sword) ((sdword) f->z1 * (sdword) num / (sdword) den);
+        y2 = yb - (sword) ((sdword) f->z0 * (sdword) num / (sdword) den);
+        AreaRGB(gs, f->col, 100);
+        switch (f->t) {
+            case FP_RECT:
+                GrFillRect(gs, x1, y1, x2, y2);
+                if (f->col != C_DARK) GrDrawRect(gs, x1, y1, x2, y2);
+                break;
+            case FP_ELL:
+                GrFillEllipse(gs, x1, y1, x2, y2);
+                GrDrawEllipse(gs, x1, y1, x2, y2);
+                break;
+            default:
+                GrDrawLine(gs, x1, y2, x2, y1);
+        }
+    }
+}
+
+/* Vorschau: Inhalt so gross wie die Ansicht */
+@method GPrevClass, MSG_VIS_RECALC_SIZE
+{
+    return MAKE_SIZE_DWORD(PREV_W, PREV_H);
+}
+
+/* Vorschau zeichnen: beide Bilder im selben Massstab, 8 Punkte Rand */
+@method GPrevClass, MSG_VIS_DRAW
+{
+    sdword w = (sdword) symW * 10, d = (sdword) symH * 10, z0, z1, h, m;
+    dword  num = PREV_W / 2 - 14, den;
+    sword  pw, ph;
+
+    PieceZ(symId, &z0, &z1);
+    h = z1 - z0;
+    /* das groesste Mass bestimmt den Massstab */
+    m = (w > d) ? w : d;
+    if (h > m) m = h;
+    den = (m > 0) ? m : 1;
+    GrSetLineWidth(gstate, 0);
+    pw = (sword) (w * (sdword) num / (sdword) den);
+    ph = (sword) (d * (sdword) num / (sdword) den);
+    DrawPlan(gstate, symId, PREV_W / 4 - pw / 2, PREV_H / 2 - ph / 2, pw, ph);
+    Front(symId, w, h, FALSE);
+    ph = (sword) (h * (sdword) num / (sdword) den);
+    DrawFront(gstate, PREV_W * 3 / 4 - pw / 2, PREV_H / 2 + ph / 2, num, den);
+}
+
+#pragma code_seg()

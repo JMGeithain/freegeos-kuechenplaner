@@ -1,0 +1,303 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Kuechenplaner 1.0 fuer FreeGEOS
+ *  DATEI:     gwand.goh  -  Wandansicht: eine Kuechenzeile von vorn
+ *
+ *  Das Werkzeug "Wandansicht" zeichnet alles, was an einer Wand steht
+ *  oder haengt, massstaeblich von vorn und vermasst es. Die Ansicht ist
+ *  eine Gruppe gewoehnlicher Zeichenobjekte; nach Aenderungen im
+ *  Grundriss zieht man sie einfach neu.
+ *
+ *  KOORDINATEN
+ *    vR zeigt laengs der Wand nach rechts (vom Raum aus gesehen), vN von
+ *    der Wand in den Raum. x wird vom Wandanfang aus gemessen, die
+ *    sichtbare Wand reicht von vLo bis vHi. z ist die Hoehe ueber dem
+ *    Fussboden. Alles in Millimetern.
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  2026 (c) Johannes Moeller, Syhra
+ *
+ ***********************************************************************/
+
+#pragma code_seg("ViewCode")
+
+#define MAXCHAIN    40                  /* Punkte einer Masskette */
+
+static FPt    vR, vN;                   /* rechts, in den Raum */
+static sdword vAx, vAy;                 /* Anfang der Wandmitte */
+static sdword vHalf;                    /* halbe Wanddicke */
+static sdword vLo, vHi;                 /* sichtbarer Bereich */
+static FPt    vOrg;                     /* Blattpunkt zu x = vLo, z = 0 */
+static sdword chain[MAXCHAIN];
+static word   nChain;
+
+/***********************************************************************
+ *              SetupView
+ ***********************************************************************
+ * ZWECK:       Wand und Blickrichtung festlegen, Bereich zwischen den
+ *              Querwaenden bestimmen.
+ * PARAMETER:   wall  Nummer in walls[]
+ *              side  +1/-1: Seite der Wand, von der man schaut
+ *              ref   Punkt auf dem Blatt, der im Bereich liegen soll
+ * RUECKGABE:   FALSE, wenn die Wand kuerzer als 20 cm zu sehen ist
+ ***********************************************************************/
+static Boolean
+SetupView(word wall, sword side, FPt *ref)
+{
+    Wall  *w = &walls[wall], *q;
+    word  i;
+    sdword xr, x, n0, n1, half;
+
+    vN.x = (sdword) w->u.y * -side;
+    vN.y = (sdword) w->u.x * side;
+    vR.x = vN.y;                                /* 90 Grad gedreht */
+    vR.y = -(sdword) vN.x;
+    vAx = MmFromPt(w->a.x);
+    vAy = MmFromPt(w->a.y);
+    vHalf = MmFromPt(w->th) / 2;
+    x = DotMm(MmFromPt(w->b.x), MmFromPt(w->b.y), vAx, vAy, &vR);
+    vLo = (x < 0) ? x : 0;
+    vHi = (x < 0) ? 0 : x;
+    xr = DotMm(MmFromPt(ref->x), MmFromPt(ref->y), vAx, vAy, &vR);
+    for (i = 0; i < nWalls; i++) {
+        q = &walls[i];
+        if (i == wall || AbsW(Dot(&q->u, &w->u)) > 0x4000) continue;
+        /* reicht die Querwand auf unserer Seite bis an die Wand? */
+        n0 = DotMm(MmFromPt(q->a.x), MmFromPt(q->a.y), vAx, vAy, &vN);
+        n1 = DotMm(MmFromPt(q->b.x), MmFromPt(q->b.y), vAx, vAy, &vN);
+        if (n0 > n1) { x = n0; n0 = n1; n1 = x; }
+        if (n1 < vHalf + 100 || n0 > vHalf + 200) continue;
+        half = MmFromPt(q->th) / 2;
+        x = DotMm(MmFromPt(q->a.x), MmFromPt(q->a.y), vAx, vAy, &vR);
+        if (x < xr) { if (x + half > vLo) vLo = x + half; }
+        else        { if (x - half < vHi) vHi = x - half; }
+    }
+    return vHi - vLo >= 200;
+}
+
+/* Name der Wand (StrView): 0 oben, 1 rechts, 2 unten, 3 links */
+static word
+ViewName(void)
+{
+    if (AbsW(vN.y) >= AbsW(vN.x)) return ((sdword) vN.y > 0) ? 0 : 2;
+    return ((sdword) vN.x < 0) ? 1 : 3;
+}
+
+/* Blattpunkt zu x, z */
+static void _near
+ViewPt(FPt *p, sdword x, sdword z)
+{
+    p->x = vOrg.x + PtFromMm(x - vLo);
+    p->y = vOrg.y - PtFromMm(z);
+}
+
+/***********************************************************************
+ *              ViewShape
+ ***********************************************************************
+ * ZWECK:       ein Rechteck, eine Ellipse oder Linie der Ansicht als
+ *              Zeichenobjekt anlegen.
+ * PARAMETER:   t     FP_...
+ *              fill  Farbe C_...
+ *              mark  MARK_VIEW fuer die erste Form, sonst 0
+ ***********************************************************************/
+static void _near
+ViewShape(byte t, byte fill, sdword x0, sdword z0, sdword x1, sdword z1, word mark)
+{
+    static const FPt ux = { 0x10000, 0 };
+    FPt a, b, c;
+    optr o;
+
+    ViewPt(&a, x0, z0);
+    ViewPt(&b, x1, z1);
+    c.x = a.x + (sdword) (b.x - a.x) / 2;
+    c.y = a.y + (sdword) (b.y - a.y) / 2;
+    if (t == FP_LINE) {
+        o = NewShape((ClassStruct *) &LineClass, &c, b.x - a.x, b.y - a.y, (FPt *) &ux);
+        fill = C_NONE;
+    } else {
+        o = NewShape((t == FP_ELL) ? (ClassStruct *) &EllipseClass : (ClassStruct *) &RectClass,
+                     &c, AbsW(b.x - a.x), AbsW(b.y - a.y), (FPt *) &ux);
+    }
+    SetStyle(o, fill, C_BLK, HAIRLINE, LE_BUTTCAP, mark, 1);
+    AddShape(o);
+}
+
+/* die Formen aus frontPart[] ab x, z0 einsetzen; mirror: spiegelverkehrt */
+static void _near
+ViewFront(sdword x, sdword w, sdword z0, Boolean mirror)
+{
+    word i;
+    FPart *f;
+    sdword a, b;
+
+    for (i = 0; i < nFront; i++) {
+        f = &frontPart[i];
+        a = mirror ? w - f->x1 : f->x0;
+        b = mirror ? w - f->x0 : f->x1;
+        ViewShape(f->t, f->col, x + a, z0 + f->z0, x + b, z0 + f->z1, 0);
+    }
+}
+
+/***********************************************************************
+ *              Massketten
+ ***********************************************************************/
+/* Punkt sortiert aufnehmen; naeher als 5 mm gilt als derselbe */
+static void _near
+ChainAdd(sdword v)
+{
+    word i, k;
+
+    if (nChain >= MAXCHAIN) return;
+    for (i = 0; i < nChain && chain[i] < v; i++) ;
+    if (i < nChain && chain[i] - v < 5) return;
+    if (i > 0 && v - chain[i - 1] < 5) return;
+    for (k = nChain; k > i; k--) chain[k] = chain[k - 1];
+    chain[i] = v;
+    nChain++;
+}
+
+/* Kette zeichnen: waagrecht in der Hoehe z oder senkrecht bei x; off ist
+ * der Abstand davon in Punkten auf dem Blatt */
+static void _near
+ChainDraw(Boolean vertical, sdword at, sword off)
+{
+    FPt a, b;
+    word i;
+
+    for (i = 0; i + 1 < nChain; i++) {
+        if (vertical) {
+            ViewPt(&a, at, chain[i]);
+            ViewPt(&b, at, chain[i + 1]);
+            a.x += MakeWWFixed(off);
+            b.x += MakeWWFixed(off);
+        } else {
+            ViewPt(&a, chain[i], at);
+            ViewPt(&b, chain[i + 1], at);
+            a.y += MakeWWFixed(off);
+            b.y += MakeWWFixed(off);
+        }
+        DimParts(&a, &b, 8, 0);
+    }
+}
+
+/* Lage eines Teils zur Wand: x = Mitte, ex = halbe Breite in der
+ * Ansicht, front = Abstand der Vorderseite von der Wandflaeche */
+static Boolean _near
+PieceInView(Piece *p, sdword *x, sdword *ex, sdword *front)
+{
+    sdword n = DotMm(p->x, p->y, vAx, vAy, &vN), en = HalfExt(p, &vN);
+
+    *x = DotMm(p->x, p->y, vAx, vAy, &vR);
+    *ex = HalfExt(p, &vR);
+    *front = n + en - vHalf;
+    if (*x + *ex < vLo + 20 || *x - *ex > vHi - 20) return FALSE;
+    if (p->lay == L_OPEN) return AbsL(n) < vHalf + 20;  /* in dieser Wand */
+    if (n < 0) return FALSE;                            /* andere Seite */
+    return n - en - vHalf < 150;                        /* steht an der Wand */
+}
+
+/***********************************************************************
+ *              AddView
+ ***********************************************************************
+ * ZWECK:       Wandansicht zeichnen (nach SetupView).
+ * PARAMETER:   c   Mitte der Ansicht auf dem Blatt
+ * VORGEHEN:    Wandflaeche - Tueren und Fenster - Teile von hinten nach
+ *              vorn - Anschluesse - Massketten - Titel. Teile, die quer
+ *              zur Wand stehen (Zeile um die Ecke), zeigen ihre Seite.
+ ***********************************************************************/
+static void
+AddView(FPt *c)
+{
+    word   i, k, done;
+    Piece  *p;
+    sdword x, ex, front, best;
+    Boolean facing, mirror, base = FALSE, up = FALSE;
+    static byte used[MAXPIECE];
+    char   buf[60], *s;
+    FPt    t;
+    word   bi;
+
+    vOrg.x = c->x - PtFromMm(vHi - vLo) / 2;
+    vOrg.y = c->y + PtFromMm(roomMm) / 2;
+    Deselect();
+    ViewShape(FP_RECT, C_WHT, vLo, 0, vHi, roomMm, MARK_VIEW);
+    memset(used, 0, sizeof(used));
+
+    /* Tueren und Fenster */
+    for (i = 0; i < nPieces; i++) {
+        p = &pieces[i];
+        if (p->lay != L_OPEN || !PieceInView(p, &x, &ex, &front)) continue;
+        ViewShape(FP_RECT, C_WHT, x - ex, p->z0, x + ex, p->z1, 0);
+        if (p->id == OPEN_WINDOW) {
+            ViewShape(FP_RECT, C_WATER, x - ex + 60, p->z0 + 60, x + ex - 60, p->z1 - 60, 0);
+            if (ex > 500) ViewShape(FP_RECT, C_WHT, x - 40, p->z0 + 60, x + 40, p->z1 - 60, 0);
+        } else if (p->id != DK_OPEN) {
+            ViewShape(FP_RECT, C_WOOD, x - ex + 50, 0, x + ex - 50, p->z1 - 50, 0);
+            if (p->id == DK_DOUBLE) ViewShape(FP_LINE, C_BLK, x, 0, x, p->z1 - 50, 0);
+        }
+    }
+    /* Schraenke und Geraete: was am wenigsten weit vorsteht, zuerst */
+    for (;;) {
+        best = 0x7fffffff;
+        bi = MAXPIECE;
+        for (i = 0; i < nPieces; i++) {
+            if (used[i] || pieces[i].lay > L_FREE) continue;
+            if (!PieceInView(&pieces[i], &x, &ex, &front)) { used[i] = 1; continue; }
+            if (front < best) { best = front; bi = i; }
+        }
+        if (bi == MAXPIECE) break;
+        used[bi] = 1;
+        p = &pieces[bi];
+        PieceInView(p, &x, &ex, &front);
+        /* von vorn, wenn die Vorderseite in den Raum zeigt */
+        facing = (sdword) Dot(&p->v, &vN) > 0xe000L;
+        mirror = facing ? (sdword) Dot(&p->u, &vR) < 0 : (sdword) Dot(&p->v, &vR) < 0;
+        Front(p->id, ex * 2, p->z1 - p->z0, !facing);
+        ViewFront(x - ex, ex * 2, p->z0, mirror);
+        if (p->lay == L_BASE) base = TRUE;
+        if (p->lay == L_UP) up = TRUE;
+    }
+    /* Anschluesse zuletzt, damit der Installateur alle sieht */
+    for (i = 0; i < nPieces; i++) {
+        p = &pieces[i];
+        if (p->lay != L_POINT || !PieceInView(p, &x, &ex, &front)) continue;
+        Front(p->id, ex * 2, p->z1 - p->z0, FALSE);
+        ViewFront(x - ex, ex * 2, p->z0, FALSE);
+    }
+
+    /* Masskette unten: Unter- und Hochschraenke; darunter das Gesamtmass;
+     * Masskette oben: Haengeschraenke */
+    for (k = 0; k < 3; k++) {
+        if (k == 1 && done == 2) continue;      /* waere dasselbe Mass */
+        if (k == 2 && !up) continue;
+        nChain = 0;
+        ChainAdd(vLo);
+        ChainAdd(vHi);
+        for (i = 0; k != 1 && i < nPieces; i++) {
+            p = &pieces[i];
+            if (k == 0 && p->lay != L_BASE && p->lay != L_TALL) continue;
+            if (k == 2 && p->lay != L_UP) continue;
+            if (!PieceInView(p, &x, &ex, &front)) continue;
+            if (x - ex > vLo) ChainAdd(x - ex);
+            if (x + ex < vHi) ChainAdd(x + ex);
+        }
+        if (k == 0) done = nChain;
+        ChainDraw(FALSE, (k == 2) ? roomMm : 0, (k == 0) ? 14 : (k == 1) ? 27 : -4);
+    }
+    /* Hoehen rechts */
+    nChain = 0;
+    ChainAdd(0);
+    if (base) ChainAdd(workMm);
+    if (up) { ChainAdd(upMm); ChainAdd(upMm + upHighMm); }
+    ChainAdd(roomMm);
+    ChainDraw(TRUE, vHi, 14);
+
+    /* Titel */
+    s = PutField(buf, @StrView, ViewName());
+    ViewPt(&t, (vLo + vHi) / 2, roomMm);
+    t.y -= MakeWWFixed(up ? 25 : 12);
+    AddText(&t, 160, 13, buf, 10, FALSE, 0, 0);
+    GroupSelected();
+}
+
+#pragma code_seg()

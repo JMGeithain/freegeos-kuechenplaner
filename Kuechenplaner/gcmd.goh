@@ -1,0 +1,459 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Kuechenplaner 1.0 fuer FreeGEOS
+ *  DATEI:     gcmd.goh  -  Befehle aus Menue und Leiste "Kueche" und
+ *                          aus den Dialogen (Prozess-Thread)
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  2026 (c) Johannes Moeller, Syhra
+ *
+ ***********************************************************************/
+
+#pragma code_seg("CmdCode")
+
+/* Vorschau im Auswahlfenster neu zeichnen (GPrevClass in gfront.goh) */
+static void
+ShowSymbol(void)
+{
+    @send GPYPreview::MSG_VIS_INVALIDATE();
+}
+
+/***********************************************************************
+ *              Werkzeug und Einstellungen
+ ***********************************************************************
+ * Die Listen in Menue und Leiste schicken ihre Wahl als "selection"
+ * (die Nummer GII_identifier des Eintrags). Bei Massen ist das gleich der
+ * Wert in Millimetern, darum genuegt es, ihn zu merken.
+ ***********************************************************************/
+
+/* Werkzeug gewaehlt; nochmal geklickt = nichts gewaehlt = ausschalten */
+@method GProcessClass, MSG_GP_SET_TOOL
+{
+    SetTool((numSelections == 0) ? T_NONE : selection);
+}
+
+@method GProcessClass, MSG_GP_SET_WALL       { wallMm = selection; }
+@method GProcessClass, MSG_GP_SET_DOOR_KIND  { doorKind = selection; }
+@method GProcessClass, MSG_GP_SET_DOOR_WIDTH { doorMm = selection; }
+@method GProcessClass, MSG_GP_SET_WIN_WIDTH  { winMm = selection; }
+@method GProcessClass, MSG_GP_SET_NAME       { roomName = selection; }
+@method GProcessClass, MSG_GP_SET_SNAP       { snapMm = selection; }
+@method GProcessClass, MSG_GP_SET_OPTS       { opts = selectedBooleans; }  /* OP_... */
+
+/* Gitter des Lineals nach gridMm und Massstab stellen */
+static void _near
+UpdateGrid(void)
+{
+    optr ruler;
+
+    if (!gBody) return;
+    ruler = ConstructOptr(OptrToHandle(gBody), OptrToChunk(@GHorizRuler));
+    if (gridMm) {
+        @call ruler::MSG_VIS_RULER_SET_GRID_SPACING(PtFromMm(gridMm));
+        @call ruler::MSG_VIS_RULER_SHOW_GRID();
+    } else {
+        @call ruler::MSG_VIS_RULER_HIDE_GRID();
+    }
+    @call gBody::MSG_GB_INVALIDATE();
+}
+
+/* andere Gitterweite gewaehlt (0 = kein Gitter) */
+@method GProcessClass, MSG_GP_SET_GRID
+{
+    gridMm = selection;
+    UpdateGrid();
+}
+
+/***********************************************************************
+ *              MSG_GP_SET_SCALE
+ ***********************************************************************
+ * ZWECK:       Massstab des aktiven Dokuments aendern; auf Wunsch wird
+ *              die vorhandene Zeichnung umgerechnet.
+ * VORGEHEN:    Nur fragen, wenn schon etwas gezeichnet ist.
+ *                Ja        alles umrechnen, wirkliche Masse bleiben
+ *                Nein      Zeichnung bleibt, nur Neues im neuen Massstab
+ *                sonst     (Fenster geschlossen) alten Massstab behalten
+ ***********************************************************************/
+/* Einstellungen des Dokuments (Massstab, Hoehen, Farben) stehen als
+ * Objektvariablen im Zeichenblatt und werden so mitgespeichert. Ein
+ * Objekt muss gesperrt sein, solange man seine Variablen anfasst;
+ * ObjMarkDirty sagt der Datei, dass sich der Block geaendert hat. */
+static void
+StoreBody(void)
+{
+    GBodyInstance *bi;
+
+    if (!gBody) return;
+    ObjLockObjBlock(OptrToHandle(gBody));
+    bi = ObjDerefVis(gBody);
+    bi->GBI_scale = gScale;
+    bi->GBI_room = roomMm;
+    bi->GBI_work = workMm;
+    bi->GBI_up = upMm;
+    bi->GBI_upHigh = upHighMm;
+    bi->GBI_front = frontCol;
+    bi->GBI_top = topCol;
+    ObjMarkDirty(gBody);
+    MemUnlock(OptrToHandle(gBody));
+}
+
+/* Umkehrung: Einstellungen des aktiven Zeichenblatts uebernehmen */
+static void
+LoadBody(void)
+{
+    GBodyInstance *bi;
+
+    ObjLockObjBlock(OptrToHandle(gBody));
+    bi = ObjDerefVis(gBody);
+    gScale = bi->GBI_scale;
+    roomMm = bi->GBI_room;
+    workMm = bi->GBI_work;
+    upMm = bi->GBI_up;
+    upHighMm = bi->GBI_upHigh;
+    frontCol = bi->GBI_front;
+    topCol = bi->GBI_top;
+    MemUnlock(OptrToHandle(gBody));
+}
+
+@method GProcessClass, MSG_GP_SET_SCALE
+{
+    word old, ans;
+
+    if (!gBody) return;
+    LoadBody();
+    old = gScale;
+    if (old == selection) return;
+    if (FirstChild(gBody, FALSE)) {
+        MemLock(OptrToHandle(@StrRescale));
+        ans = UserStandardDialog(0, 0, 0, 0, LMemDeref(@StrRescale),
+                                 (CDT_QUESTION << CDBF_DIALOG_TYPE_OFFSET) |
+                                 (GIT_AFFIRMATION << CDBF_INTERACTION_TYPE_OFFSET));
+        MemUnlock(OptrToHandle(@StrRescale));
+        if (ans == IC_YES) {
+            RescaleAll(old, selection);
+        } else if (ans != IC_NO) {
+            @send GPScaleList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(old, FALSE);
+            return;
+        }
+    }
+    /* Fruehere Schritte passen nicht mehr zum neuen Massstab: Merkliste
+     * von "Rueckgaengig" leeren */
+    @call process::MSG_GEN_PROCESS_UNDO_FLUSH_ACTIONS();
+    gScale = selection;
+    haveLast = FALSE;
+    StoreBody();
+    UpdateGrid();
+}
+
+/* ein anderes Dokument ist aktiv: seinen Massstab anzeigen */
+@method GProcessClass, MSG_GP_SYNC_UI
+{
+    if (!gBody) return;
+    LoadBody();
+    @send GPScaleList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(gScale, FALSE);
+    @send GPFrontList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(frontCol, FALSE);
+    @send GPTopList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(topCol, FALSE);
+    @call GPHRoom::MSG_GEN_VALUE_SET_INTEGER_VALUE(roomMm / 10, FALSE);
+    @call GPHWork::MSG_GEN_VALUE_SET_INTEGER_VALUE(workMm / 10, FALSE);
+    @call GPHUp::MSG_GEN_VALUE_SET_INTEGER_VALUE(upMm / 10, FALSE);
+    @call GPHUpHigh::MSG_GEN_VALUE_SET_INTEGER_VALUE(upHighMm / 10, FALSE);
+    ShowSymbol();
+    @send GPDContent::MSG_VIS_INVALIDATE();     /* 3D-Ansicht */
+    StatusHint();
+}
+
+/***********************************************************************
+ *              Hoehen und Farben
+ ***********************************************************************
+ * Sie gelten fuer das ganze Dokument. Die 3D-Ansicht zeigt eine Aenderung
+ * sofort; Wandansichten, die schon auf dem Blatt stehen, bleiben, wie sie
+ * sind, und werden bei Bedarf neu gezogen.
+ ***********************************************************************/
+
+/* einen Wert (cm) aus dem Dialog "Hoehen" in Millimetern holen */
+static word _near
+ReadCm(optr value)
+{
+    sdword v = @call value::MSG_GEN_VALUE_GET_VALUE();
+
+    return (word) (v >> 16) * 10;
+}
+
+/* Knopf "Uebernehmen" */
+@method GProcessClass, MSG_GP_HEIGHTS
+{
+    if (!gBody) return;
+    LoadBody();
+    roomMm = ReadCm(@GPHRoom);
+    workMm = ReadCm(@GPHWork);
+    upMm = ReadCm(@GPHUp);
+    upHighMm = ReadCm(@GPHUpHigh);
+    /* Haengeschraenke muessen ueber der Arbeitsplatte bleiben */
+    if (upMm < workMm + 200) upMm = workMm + 200;
+    StoreBody();
+    @send process::MSG_GP_SYNC_UI();            /* Dialog zeigt, was gilt */
+}
+
+@method GProcessClass, MSG_GP_SET_FRONT
+{
+    if (!gBody) return;
+    LoadBody();
+    frontCol = selection;
+    StoreBody();
+    ShowSymbol();
+    @send GPDContent::MSG_VIS_INVALIDATE();
+}
+
+@method GProcessClass, MSG_GP_SET_TOP
+{
+    if (!gBody) return;
+    LoadBody();
+    topCol = selection;
+    StoreBody();
+    ShowSymbol();
+    @send GPDContent::MSG_VIS_INVALIDATE();
+}
+
+/***********************************************************************
+ *              Raum und Wand nach Mass
+ ***********************************************************************/
+
+/* Mitte des sichtbaren Ausschnitts, eingerastet */
+static void
+VisibleCenter(FPt *c)
+{
+    GStateHandle gs = @call gBody::MSG_GB_CREATE_GSTATE();
+    RectDWord r;
+
+    r.RD_left = r.RD_top = 0;
+    r.RD_right = DEF_WIDTH;
+    r.RD_bottom = DEF_HEIGHT;
+    if (gs) {                                   /* sonst Blattmitte */
+        GrGetWinBoundsDWord(gs, &r);
+        GrDestroyState(gs);
+    }
+    c->x = MakeWWFixed((sword) ((r.RD_left + r.RD_right) / 2));
+    c->y = MakeWWFixed((sword) ((r.RD_top + r.RD_bottom) / 2));
+    c->x = PtFromMm(SnapMm(MmFromPt(c->x)));
+    c->y = PtFromMm(SnapMm(MmFromPt(c->y)));
+}
+
+/* Knopf "Raum einsetzen": lichte Masse in cm lesen, Raum zeichnen */
+@method GProcessClass, MSG_GP_ROOM_APPLY
+{
+    sdword w, h;
+    FPt a, b, c;
+
+    if (!gBody) return;
+    w = @call GPRWidth::MSG_GEN_VALUE_GET_VALUE();
+    h = @call GPRDepth::MSG_GEN_VALUE_GET_VALUE();
+    w = (w >> 16) * 10 + wallMm;                /* licht -> Wandmitten */
+    h = (h >> 16) * 10 + wallMm;                /* >> 16: Ganzzahl; cm -> mm */
+    VisibleCenter(&c);
+    a.x = c.x - PtFromMm(w / 2);
+    a.y = c.y - PtFromMm(h / 2);
+    b.x = a.x + PtFromMm(w);
+    b.y = a.y + PtFromMm(h);
+    AddRoom(&a, &b);
+    Deselect();
+}
+
+/* Knopf "Wand zeichnen": schliesst an die letzte Wand an, so laesst sich
+ * ein ganzer Raum aus einer Massliste eintippen */
+@method GProcessClass, MSG_GP_WALL_APPLY
+{
+    /* rechts, unten, links, oben */
+    static const sbyte dirX[4] = { 1, 0, -1, 0 }, dirY[4] = { 0, 1, 0, -1 };
+    sdword len;
+    WWFixedAsDWord ang;
+    word dir;
+    FPt a, b, u;
+
+    if (!gBody) return;
+    len = @call GPLLength::MSG_GEN_VALUE_GET_VALUE();
+    len = (len >> 16) * 10;
+    dir = @call GPLDir::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+    if (dir < 4) {
+        u.x = MakeWWFixed(dirX[dir]);
+        u.y = MakeWWFixed(dirY[dir]);
+    } else {
+        ang = @call GPLAngle::MSG_GEN_VALUE_GET_VALUE();
+        u.x = GrQuickCosine(ang);
+        u.y = -(sdword) GrQuickSine(ang);       /* auf dem Blatt geht y abwaerts */
+    }
+    if (haveLast) a = lastEnd; else VisibleCenter(&a);
+    Along(&b, &a, &u, PtFromMm(len));
+    UndoBegin(@UndoWall);
+    MakeBegin();
+    Deselect();
+    AddWall(&a, &b, wallMm);
+    MakeEnd();
+    UndoEnd();
+    Deselect();
+    lastEnd = b;                                /* hier geht es weiter */
+    haveLast = TRUE;
+}
+
+/***********************************************************************
+ *              Schraenke und Geraete
+ ***********************************************************************/
+
+/* Liste "Normbreite" nachfuehren; bei einer anderen Breite bleibt sie leer */
+static void _near
+ShowNorm(void)
+{
+    static const word norm[] = { 15, 30, 40, 45, 50, 60, 80, 90, 100, 120 };
+    word i;
+
+    for (i = 0; i < sizeof(norm) / sizeof(norm[0]); i++)
+        if (norm[i] == symW) {
+            @call GPYNorm::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(symW, FALSE);
+            return;
+        }
+    @call GPYNorm::MSG_GEN_ITEM_GROUP_SET_NONE_SELECTED(FALSE);
+}
+
+/* Stueck waehlen: uebliche Groesse uebernehmen, Werkzeug einschalten */
+static void _near
+SelectSymbol(word id, Boolean tool)
+{
+    symId = id;
+    symW = syms[id].w;
+    symH = syms[id].h;
+    @call GPYWidth::MSG_GEN_VALUE_SET_INTEGER_VALUE(symW, FALSE);
+    @call GPYDepth::MSG_GEN_VALUE_SET_INTEGER_VALUE(symH, FALSE);
+    ShowNorm();
+    ShowSymbol();
+    if (tool && gBody) SetTool(T_SYMBOL);
+}
+
+/* Fenster zeigen und gleich das Schrank-Werkzeug nehmen */
+@method GProcessClass, MSG_GP_OPEN_SYM
+{
+    @call GPSymDialog::MSG_GEN_INTERACTION_INITIATE();
+    if (gBody) SetTool(T_SYMBOL);
+}
+
+/* andere Gruppe (Unterschraenke, Hochschraenke ...): Liste neu fuellen */
+@method GProcessClass, MSG_GP_SET_CATEGORY
+{
+    word n, first;
+
+    symCat = selection;
+    first = CatStart(symCat, &n);
+    @call GPYList::MSG_GEN_DYNAMIC_LIST_INITIALIZE(n);
+    @call GPYList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(0, FALSE);
+    SelectSymbol(first, TRUE);
+}
+
+/* die Liste fragt nach dem Namen einer Zeile */
+@method GProcessClass, MSG_GP_SYM_QUERY
+{
+    word n;
+    char buf[40];
+
+    PutField(buf, @StrSyms, CatStart(symCat, &n) + item);
+    @call list::MSG_GEN_DYNAMIC_LIST_REPLACE_ITEM_TEXT(item, buf);
+}
+
+/* Stueck in der Liste angeklickt */
+@method GProcessClass, MSG_GP_SET_SYMBOL
+{
+    word n, first = CatStart(symCat, &n);
+
+    if (selection < n) SelectSymbol(first + selection, TRUE);
+}
+
+/* Drehung, Breite und Tiefe aus dem Fenster "Schraenke und Geraete" */
+@method GProcessClass, MSG_GP_SET_ROT { symRot = selection; }
+
+@method GProcessClass, MSG_GP_SET_SYM_W
+{
+    symW = IntegerOf(value);
+    ShowNorm();
+    ShowSymbol();
+}
+
+/* uebliche Schrankbreite aus der Liste */
+@method GProcessClass, MSG_GP_SET_NORM
+{
+    symW = selection;
+    @call GPYWidth::MSG_GEN_VALUE_SET_INTEGER_VALUE(symW, FALSE);
+    ShowSymbol();
+}
+
+@method GProcessClass, MSG_GP_SET_SYM_H
+{
+    symH = IntegerOf(value);
+    ShowSymbol();
+}
+
+/***********************************************************************
+ *              Stueckliste
+ ***********************************************************************/
+#define LIST_MAX    5000        /* Platz fuer den Listentext in Zeichen */
+
+/* Knopf "Berechnen": Text aufbauen und im Dialog zeigen */
+@method GProcessClass, MSG_GP_LIST_UPDATE
+{
+    MemHandle mh;
+    char *p;
+
+    if (!gBody) return;
+    mh = MemAlloc(LIST_MAX, HF_SWAPABLE | HF_SHARABLE, HAF_LOCK);
+    p = MemDeref(mh);
+    BuildList(p, LIST_MAX);
+    @call GPIText::MSG_VIS_TEXT_REPLACE_ALL_PTR(p, 0);
+    @call GPIText::MSG_VIS_TEXT_SELECT_START();     /* Anfang zeigen */
+    MemFree(mh);
+    @call GPListDialog::MSG_GEN_INTERACTION_INITIATE();
+}
+
+/* Liste als Textobjekt oben rechts auf das Blatt setzen */
+@method GProcessClass, MSG_GP_LIST_INSERT
+{
+    MemHandle mh;
+    char *p, *q;
+    word lines = 1, right;
+    FPt  c;
+
+    if (!gBody) return;
+    mh = MemAlloc(LIST_MAX, HF_SWAPABLE, HAF_LOCK);
+    p = MemDeref(mh);
+    BuildList(p, LIST_MAX);
+    for (q = p; *q; q++) if (*q == '\r') lines++;
+    ObjLockObjBlock(OptrToHandle(gBody));
+    right = (word) ((GrObjBodyInstance *) ObjDerefVis(gBody))->GBI_bounds.RD_right;
+    MemUnlock(OptrToHandle(gBody));
+    c.x = MakeWWFixed(right - DEF_MARGIN - 95);
+    c.y = MakeWWFixed(DEF_MARGIN + lines * 6);
+    UndoBegin(@UndoArea);
+    MakeBegin();
+    Deselect();
+    AddList(&c, 190, lines * 12, p);
+    MakeEnd();
+    UndoEnd();
+    Deselect();
+    MemFree(mh);
+}
+
+/***********************************************************************
+ *              Programmstart
+ ***********************************************************************/
+
+/* Symbol der Dokumente eintragen, damit der GeoManager sie mit Bild
+ * zeigt */
+@method GProcessClass, MSG_GEN_PROCESS_OPEN_APPLICATION
+{
+    word n;
+
+    TokenDefineToken(TOKEN_CHARS('K', 'U', 'E', 'D'), MANUF_ID, @GDocMonikerList, 0);
+    @callsuper();
+    CatStart(0, &n);
+    @call GPYList::MSG_GEN_DYNAMIC_LIST_INITIALIZE(n);
+    @call GPYList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(0, FALSE);
+    SelectSymbol(0, FALSE);
+    StatusHint();
+}
+
+#pragma code_seg()

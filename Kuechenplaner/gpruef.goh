@@ -1,0 +1,323 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Kuechenplaner 1.0 fuer FreeGEOS
+ *  DATEI:     gpruef.goh  -  "Kueche pruefen": Planung mit ueblichen
+ *                            Faustregeln vergleichen
+ *
+ *  Die Regeln sind Empfehlungen aus der Kuechenplanung, keine
+ *  Vorschriften. Alle Grenzwerte stehen gleich hier unten.
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  2026 (c) Johannes Moeller, Syhra
+ *
+ ***********************************************************************/
+
+#pragma code_seg("CheckCode")
+
+/* Grenzwerte in Millimetern */
+#define CK_AISLE        1200    /* Bewegungsflaeche vor den Schraenken */
+#define CK_HOBSINK      800     /* Arbeitsflaeche zwischen Kochfeld und Spuele */
+#define CK_HOBSIDE      400     /* freie Flaeche neben dem Kochfeld */
+#define CK_HOBCOLD      500     /* Kuehlschrank - Kochfeld */
+#define CK_SINKWALL     100     /* Spuele - Wand */
+#define CK_DISH         1200    /* Geschirrspueler - Spuele (Mitte) */
+#define CK_HOODEL       600     /* Haube ueber Elektro-Kochfeld */
+#define CK_HOODGAS      650     /* Haube ueber Gas */
+#define CK_TRIANGLE     7000    /* Summe der drei Wege */
+#define CK_NICHE        500     /* Arbeitsplatte - Haengeschrank */
+
+static char *ckOut;             /* Ende des Berichts */
+static word ckLeft;             /* freie Zeichen */
+static word ckBad;              /* Zahl der Hinweise */
+
+/***********************************************************************
+ *              Say
+ ***********************************************************************
+ * ZWECK:       eine Zeile des Berichts schreiben.
+ * PARAMETER:   ok     TRUE "OK", FALSE "Hinweis"
+ *              field  Text aus StrCheck; # darin wird durch das Mass
+ *                     ersetzt, $1 und $2 durch die Namen der Teile
+ *              mm     Mass
+ *              a, b   beteiligte Teile oder NULL
+ ***********************************************************************/
+static void _near
+Say(Boolean ok, word field, sdword mm, Piece *a, Piece *b)
+{
+    char txt[160], *s;
+    Piece *q;
+
+    if (!ok) ckBad++;
+    if (mm >= 200) mm = (mm + 5) / 10 * 10;     /* ab 20 cm ganze Zentimeter */
+    if (ckLeft < 260) return;
+    s = ckOut;
+    ckOut = PutField(ckOut, @StrCheck, ok ? 0 : 1);
+    PutField(txt, @StrCheck, field);
+    {
+        char *t = txt;
+        while (*t) {
+            if (*t == '#') {
+                ckOut = PutCm(ckOut, mm);
+            } else if (*t == '$') {
+                t++;
+                q = (*t == '1') ? a : b;
+                if (q->lay == L_OPEN)
+                    ckOut = PutField(ckOut, @StrCheck, (q->id == OPEN_WINDOW) ? 3 : 2);
+                else
+                    ckOut = PutField(ckOut, @StrSyms, q->id);
+            } else {
+                *ckOut++ = *t;
+            }
+            t++;
+        }
+    }
+    *ckOut++ = '\r';
+    *ckOut = 0;
+    ckLeft -= ckOut - s;
+}
+
+/* seitlicher Abstand zweier Teile derselben Zeile, gemessen laengs a;
+ * FALSE, wenn sie nicht nebeneinander stehen */
+static Boolean _near
+SideGap(Piece *a, Piece *b, sdword *gap)
+{
+    if (AbsL(DotMm(b->x, b->y, a->x, a->y, &a->v)) >= a->hm / 2 + HalfExt(b, &a->v) - 50)
+        return FALSE;
+    *gap = AbsL(DotMm(b->x, b->y, a->x, a->y, &a->u)) - a->wm / 2 - HalfExt(b, &a->u);
+    return TRUE;
+}
+
+/* Abstand der naechsten Querwand von der Seite eines Teils */
+static sdword _near
+WallGap(Piece *a)
+{
+    word i;
+    sdword best = 0x7fffffff, g, n0, n1, t;
+    Wall *w;
+
+    for (i = 0; i < nWalls; i++) {
+        w = &walls[i];
+        if (AbsW(Dot(&w->u, &a->u)) > 0x4000) continue;
+        n0 = DotMm(MmFromPt(w->a.x), MmFromPt(w->a.y), a->x, a->y, &a->v);
+        n1 = DotMm(MmFromPt(w->b.x), MmFromPt(w->b.y), a->x, a->y, &a->v);
+        if (n0 > n1) { t = n0; n0 = n1; n1 = t; }
+        if (n1 < 0 || n0 > 0) continue;         /* liegt nicht auf gleicher Hoehe */
+        g = AbsL(DotMm(MmFromPt(w->a.x), MmFromPt(w->a.y), a->x, a->y, &a->u)) -
+            a->wm / 2 - MmFromPt(w->th) / 2;
+        if (g < best) best = g;
+    }
+    return best;
+}
+
+/***********************************************************************
+ *              AisleOf
+ ***********************************************************************
+ * ZWECK:       freien Platz vor einem Teil messen: bis zum naechsten
+ *              Schrank oder zur naechsten Wand.
+ * PARAMETER:   a    Teil
+ *              hit  bekommt die Nummer des Gegenuebers oder MAXPIECE
+ ***********************************************************************/
+static sdword _near
+AisleOf(Piece *a, word *hit)
+{
+    word i;
+    sdword best = 0x7fffffff, g, n, s0, s1, t;
+    Piece *b;
+    Wall  *w;
+
+    *hit = MAXPIECE;
+    for (i = 0; i < nPieces; i++) {
+        b = &pieces[i];
+        if (b == a || (b->lay != L_BASE && b->lay != L_TALL)) continue;
+        /* seitlich mindestens 10 cm gegenueber */
+        if (AbsL(DotMm(b->x, b->y, a->x, a->y, &a->u)) > a->wm / 2 + HalfExt(b, &a->u) - 100) continue;
+        n = DotMm(b->x, b->y, a->x, a->y, &a->v);
+        g = n - a->hm / 2 - HalfExt(b, &a->v);
+        if (n <= 0 || g < -50) continue;
+        if (g < best) { best = g; *hit = i; }
+    }
+    for (i = 0; i < nWalls; i++) {
+        w = &walls[i];
+        if (AbsW(Dot(&w->u, &a->v)) > 0x4000) continue;
+        s0 = DotMm(MmFromPt(w->a.x), MmFromPt(w->a.y), a->x, a->y, &a->u);
+        s1 = DotMm(MmFromPt(w->b.x), MmFromPt(w->b.y), a->x, a->y, &a->u);
+        if (s0 > s1) { t = s0; s0 = s1; s1 = t; }
+        if (s1 < -a->wm / 2 + 50 || s0 > a->wm / 2 - 50) continue;
+        n = DotMm(MmFromPt(w->a.x), MmFromPt(w->a.y), a->x, a->y, &a->v);
+        g = n - a->hm / 2 - MmFromPt(w->th) / 2;
+        if (n <= 0) continue;
+        if (g < best) { best = g; *hit = MAXPIECE; }
+    }
+    return best;
+}
+
+/* Luftlinie zweier Teile (Mitte zu Mitte) */
+static sdword _near
+Dist(Piece *a, Piece *b)
+{
+    /* Millimeter als 16.16 mit Faktor 1/16, damit nichts ueberlaeuft */
+    return (sdword) (Hypot((b->x - a->x) << 12, (b->y - a->y) << 12) >> 12);
+}
+
+/***********************************************************************
+ *              CheckKitchen
+ ***********************************************************************
+ * ZWECK:       Bericht "Kueche pruefen" zusammenstellen.
+ * PARAMETER:   out, max   Puffer und seine Groesse
+ ***********************************************************************/
+static void
+CheckKitchen(char *out, word max)
+{
+    Piece *hob = NULL, *sink = NULL, *cold = NULL, *hood = NULL, *p, *q, *worst = NULL, *opp = NULL;
+    word  i, j, hit, bad, water = 0;
+    sdword g, min, need, dish = 0x7fffffff;
+    Piece *dw = NULL;
+
+    ckOut = out;
+    ckLeft = max;
+    ckBad = 0;
+    *out = 0;
+    CollectWalls();
+    CollectPieces();
+    for (i = 0; i < nPieces; i++) {
+        p = &pieces[i];
+        if (p->lay == L_OPEN) continue;
+        if (IsHob(p->id) && !hob) hob = p;
+        if (IsSink(p->id) && !sink) sink = p;
+        if (IsFridge(p->id) && !cold) cold = p;
+        if (IsDish(p->id) && !dw) dw = p;
+        if (p->lay == L_POINT) water++;
+    }
+    /* ---- ist alles da? ---- */
+    if (!hob)  Say(FALSE, 4, 0, NULL, NULL);
+    if (!sink) Say(FALSE, 5, 0, NULL, NULL);
+    if (!cold) Say(FALSE, 6, 0, NULL, NULL);
+
+    /* ---- stehen Teile ineinander oder vor Tuer und Fenster? ---- */
+    for (bad = 0, i = 0; i < nPieces; i++)
+        for (j = 0; j < i; j++) {
+            p = &pieces[i];
+            q = &pieces[j];
+            if (p->lay == L_OPEN) { p = q; q = &pieces[i]; }
+            if (p->lay == L_OPEN || p->lay == L_POINT) continue;
+            if (q->lay == L_OPEN) {
+                /* Oeffnung etwas in den Raum verlaengern */
+                Piece o;
+                o = *q;
+                o.hm += 200;
+                if (p->z1 <= q->z0 + 20 || p->z0 >= q->z1 - 20) continue;
+                if (Overlap(p, &o) > 30) { Say(FALSE, 7, 0, p, q); bad++; }
+                continue;
+            }
+            if (q->lay == L_POINT || p->z1 <= q->z0 + 10 || q->z1 <= p->z0 + 10) continue;
+            g = Overlap(p, q);
+            if (g > 10) { Say(FALSE, 8, g, p, q); bad++; }
+        }
+    /* ragt etwas in eine Wand? (Anschluesse sitzen darin) */
+    for (i = 0; i < nPieces; i++) {
+        if (pieces[i].lay > L_FREE) continue;
+        g = IntoWall(&pieces[i]);
+        if (g > 10) { Say(FALSE, 35, g, &pieces[i], NULL); bad++; }
+    }
+    if (!bad && nPieces) Say(TRUE, 9, 0, NULL, NULL);
+
+    /* ---- Platz vor den Schraenken ---- */
+    min = 0x7fffffff;
+    for (i = 0; i < nPieces; i++) {
+        p = &pieces[i];
+        if ((p->lay != L_BASE && p->lay != L_TALL) || syms[p->id].front == FK_CORNER ||
+            p->id == SYM_PLAIN) continue;
+        g = AisleOf(p, &hit);
+        if (g < min) { min = g; worst = p; opp = (hit < MAXPIECE) ? &pieces[hit] : NULL; }
+    }
+    if (worst && min < 100000L) {
+        if (min >= CK_AISLE) Say(TRUE, 10, min, NULL, NULL);
+        else if (opp) Say(FALSE, 11, min, worst, opp);
+        else Say(FALSE, 12, min, worst, NULL);
+    }
+
+    /* ---- Kochfeld ---- */
+    if (hob) {
+        if (sink && SideGap(hob, sink, &g))
+            Say(g >= CK_HOBSINK, (g >= CK_HOBSINK) ? 13 : 14, g, NULL, NULL);
+        if (cold && SideGap(hob, cold, &g) && g < CK_HOBCOLD)
+            Say(FALSE, 15, g, NULL, NULL);
+        /* Hochschrank oder Wand gleich daneben */
+        g = WallGap(hob);
+        if (g < CK_HOBSIDE) Say(FALSE, 16, g, NULL, NULL);
+        for (i = 0; i < nPieces; i++) {
+            p = &pieces[i];
+            if (p->lay == L_TALL && p != cold && SideGap(hob, p, &g) && g < CK_HOBSIDE)
+                Say(FALSE, 17, g, p, NULL);
+            /* Fenster dicht hinter dem Kochfeld */
+            if (p->lay == L_OPEN && p->id == OPEN_WINDOW) {
+                Piece o;
+                o = *p;
+                o.hm += 300;
+                if (Overlap(hob, &o) > 50) Say(FALSE, 18, 0, NULL, NULL);
+            }
+            if (p->lay == L_UP && IsHood(p->id) && Overlap(hob, p) > 100) hood = p;
+        }
+        if (syms[hob->id].el == eHobX) {
+            Say(TRUE, 19, 0, NULL, NULL);
+        } else if (!hood) {
+            Say(FALSE, 20, 0, NULL, NULL);
+        } else {
+            need = (syms[hob->id].el == eGas) ? CK_HOODGAS : CK_HOODEL;
+            g = hood->z0 - workMm;
+            Say(g >= need, (g >= need) ? 21 : 22, g, NULL, NULL);
+            /* das Kochfeld der Insel ist hoechstens 80 cm breit */
+            g = (hob->wm > 900) ? 800 : hob->wm;
+            if (hood->wm < g - 5) Say(FALSE, 23, hood->wm, NULL, NULL);
+        }
+    }
+
+    /* ---- Spuele ---- */
+    if (sink) {
+        g = WallGap(sink);
+        if (g < CK_SINKWALL) Say(FALSE, 24, g, NULL, NULL);
+        if (dw) {
+            for (i = 0; i < nPieces; i++) {
+                if (pieces[i].lay == L_OPEN || !IsDish(pieces[i].id)) continue;
+                g = Dist(&pieces[i], sink);
+                if (g < dish) dish = g;
+            }
+            Say(dish <= CK_DISH, (dish <= CK_DISH) ? 25 : 26, dish, NULL, NULL);
+        }
+    }
+
+    /* ---- Arbeitsdreieck ---- */
+    if (hob && sink && cold) {
+        g = Dist(hob, sink) + Dist(sink, cold) + Dist(cold, hob);
+        Say(g <= CK_TRIANGLE, (g <= CK_TRIANGLE) ? 27 : 28, g, NULL, NULL);
+    }
+    /* ---- Hoehen und Anschluesse ---- */
+    for (i = 0; i < nPieces; i++) if (pieces[i].lay == L_UP) break;
+    if (i < nPieces && upMm - workMm < CK_NICHE) Say(FALSE, 29, upMm - workMm, NULL, NULL);
+    if (i < nPieces && upMm + upHighMm > roomMm) Say(FALSE, 30, roomMm, NULL, NULL);
+    if (nPieces && !water) Say(FALSE, 31, 0, NULL, NULL);
+
+    /* ---- Schlusszeile ---- */
+    *ckOut++ = '\r';
+    *ckOut = 0;
+    ckOut = PutField(ckOut, @StrCheck, ckBad ? 33 : 32);
+    ckOut = PutS(ckOut, "\r");
+    PutField(ckOut, @StrCheck, 34);
+}
+
+/* Fenster "Kueche pruefen" oeffnen bzw. Bericht erneuern */
+@method GProcessClass, MSG_GP_CHECK
+{
+    MemHandle mh;
+    char *p;
+
+    if (!gBody) return;
+    mh = MemAlloc(CHECK_MAX, HF_SWAPABLE | HF_SHARABLE, HAF_LOCK);
+    p = MemDeref(mh);
+    CheckKitchen(p, CHECK_MAX - 400);           /* Rest fuer die Schlusszeilen */
+    @call GPKText::MSG_VIS_TEXT_REPLACE_ALL_PTR(p, 0);
+    @call GPKText::MSG_VIS_TEXT_SELECT_START();     /* Anfang zeigen */
+    MemFree(mh);
+    @call GPCheckDialog::MSG_GEN_INTERACTION_INITIATE();
+}
+
+#pragma code_seg()

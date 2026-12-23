@@ -1,0 +1,447 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Kuechenplaner 1.0 fuer FreeGEOS
+ *  DATEI:     gsym.goh  -  Schraenke, Geraete, Essplatz und Anschluesse:
+ *                          Tabellen, Draufsicht und Vorschau
+ *
+ *  DRAUFSICHT
+ *    Jedes Teil ist eine kurze Liste einfacher Formen. Die Koordinaten
+ *    sind Prozent der Breite (x) und Tiefe (y), damit sich jedes Teil in
+ *    beliebiger Groesse einsetzen laesst. Oben (y = 0) ist die Rueck-
+ *    seite, mit der es an der Wand steht.
+ *    ACHTUNG: Die erste Form muss immer von 0,0 bis 100,100 reichen. Aus
+ *    ihr liest gteil.goh spaeter Lage, Groesse und Drehung des Teils ab.
+ *  VORDERANSICHT
+ *    steht nicht hier, sondern nach der Art FK_... in gfront.goh.
+ *
+ *  NEUES TEIL ERGAENZEN
+ *    1. Formen als eName[] hinschreiben (oder vorhandene benutzen),
+ *    2. Zeile in syms[]: Gruppe, Schicht, Breite, Tiefe, Hoehe des
+ *       unteren Rands, Hoehe (cm; 0 = nach den Hoehen des Dokuments),
+ *       Vorderansicht, eName,
+ *    3. Namen an derselben Stelle in StrSyms einfuegen.
+ *    Die Teile einer Gruppe stehen hintereinander. In gespeicherten
+ *    Dokumenten steht die Nummer: neue Teile nur ans Ende setzen, sonst
+ *    PROTO_MAJOR erhoehen.
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  2026 (c) Johannes Moeller, Syhra
+ *
+ ***********************************************************************/
+
+@start StringsUI, data;
+@chunk char StrSyms[] =
+    /* Unterschraenke */
+    "Unterschrank|Auszugschrank|Schubladenschrank|Sp\237lenunterschrank|"
+    "Eckunterschrank|Flaschenauszug|M\237llauszug|Offenes Unterregal|"
+    "Passleiste, Blende|"
+    /* Spuele, Herd, Geraete */
+    "Herd mit Backofen|Kochfeld \237ber Ausz\237gen|Kochfeld mit Abzug|"
+    "Gaskochfeld|Sp\237le mit Abtropffl\212che|Sp\237le, ein Becken|"
+    "Doppelsp\237le|Geschirrsp\237ler|K\237hlschrank, Unterbau|"
+    "Waschmaschine|"
+    /* Hochschraenke */
+    "Vorratsschrank|Apothekerschrank|Backofenschrank|"
+    "Backofen und Mikrowelle|Einbauk\237hlschrank|K\237hl-Gefrier-Kombi|"
+    "Side-by-Side|Gefrierschrank|Besenschrank|Highboard|"
+    /* Haengeschraenke */
+    "H\212ngeschrank|H\212ngeschrank mit Glas|Klappenschrank|"
+    "Eckh\212ngeschrank|Offenes Regal|Wandbord|Dunstabzug, Wandesse|"
+    "Dunstabzug im Schrank|Mikrowelle, h\212ngend|"
+    /* Insel und Essplatz */
+    "Kochinsel|Insel mit Sp\237le|Insel, Halbinsel|Inselhaube|Bartheke|"
+    "Barhocker|Esstisch, 4 St\237hle|Esstisch, 6 St\237hle|"
+    "Runder Tisch, 4 St\237hle|Klapptisch|Stuhl|Eckbank|Servierwagen|"
+    /* Anschluesse und Bauteile */
+    "Steckdose|Doppelsteckdose|Herdanschluss|Lichtschalter|"
+    "Leuchtenanschluss|Wasseranschluss|Abfluss|Gasanschluss|"
+    "Abluft, Mauerkasten|Heizk\232rper|Therme|Schacht, Vormauerung|"
+    "St\237tze";
+@end StringsUI;
+
+/* Formen der Draufsicht */
+#define E_END       0
+#define E_RECT      1           /* Rechteck */
+#define E_ROUND     2           /* Rechteck mit runden Ecken */
+#define E_ELL       3           /* Ellipse */
+#define E_LINE      4           /* Linie */
+#define E_ACROSS    5           /* f Linien quer (gleicher Abstand) */
+#define E_BOX       6           /* unsichtbarer Rahmen, siehe oben */
+#define E_DASH      7           /* gestricheltes Rechteck (Haengeschrank) */
+#define E_DLINE     8           /* gestrichelte Linie */
+
+typedef struct {
+    byte t;                     /* E_... */
+    byte x1, y1, x2, y2;        /* Prozent von Breite und Tiefe */
+    byte f;                     /* Fuellung C_..., bei E_ACROSS die Anzahl */
+} SymEl;
+
+/* Schichten: Teile derselben Schicht koennen nicht am selben Platz
+ * stehen, ein Haengeschrank ueber einem Unterschrank dagegen schon */
+#define L_BASE      1           /* unter der Arbeitsplatte */
+#define L_TALL      2           /* vom Boden bis oben */
+#define L_UP        3           /* haengt an der Wand */
+#define L_FREE      4           /* Tisch, Stuhl, Bauteil */
+#define L_POINT     5           /* Anschluss in der Wand */
+#define L_OPEN      6           /* Tuer oder Fenster (nur in pieces[]) */
+
+/* Arten der Vorderansicht (gfront.goh) */
+#define FK_DRWDOOR   0
+#define FK_PULL      1
+#define FK_DRW       2
+#define FK_DOOR      3
+#define FK_CORNER    4
+#define FK_OPEN      5
+#define FK_PLAIN     6
+#define FK_OVEN      7
+#define FK_DISH      8
+#define FK_WASH      9
+#define FK_TALL      10
+#define FK_TOVEN     11
+#define FK_TMICRO    12
+#define FK_FRIDGE    13
+#define FK_SBS       14
+#define FK_UDOOR     15
+#define FK_GLASS     16
+#define FK_FLAP      17
+#define FK_UCORNER   18
+#define FK_UOPEN     19
+#define FK_BOARD     20
+#define FK_HOOD      21
+#define FK_UHOOD     22
+#define FK_UMICRO    23
+#define FK_BAR       24
+#define FK_STOOL     25
+#define FK_TABLE     26
+#define FK_CHAIR     27
+#define FK_BENCH     28
+#define FK_TROLLEY   29
+#define FK_SOCKET    30
+#define FK_SOCKET2   31
+#define FK_POWER     32
+#define FK_SWITCH    33
+#define FK_LAMP      34
+#define FK_WATER     35
+#define FK_DRAIN     36
+#define FK_GAS       37
+#define FK_VENT      38
+#define FK_RAD       39
+#define FK_BOX       40
+#define FK_SHAFT     41
+
+typedef struct {
+    byte cat;                   /* Gruppe wie in GPYCat */
+    byte lay;                   /* Schicht L_... */
+    word w, h;                  /* uebliche Breite und Tiefe in cm */
+    word z, high;               /* Unterkante und Hoehe in cm, 0 = Vorgabe */
+    byte front;                 /* Vorderansicht FK_... */
+    const SymEl *el;            /* Draufsicht */
+} SymDef;
+
+/* Kurzschreibweise fuer die Tabellen: linke, obere, rechte, untere Kante
+ * in Prozent, dann die Fuellung. (0,0) ist hinten links; die Rueckseite
+ * (y = 0) steht an der Wand. Spaetere Formen liegen ueber frueheren. */
+#define R(a,b,c,d,f)  { E_RECT, a, b, c, d, f }
+#define O(a,b,c,d,f)  { E_ROUND, a, b, c, d, f }
+#define E(a,b,c,d,f)  { E_ELL, a, b, c, d, f }
+#define L(a,b,c,d)    { E_LINE, a, b, c, d, C_NONE }
+#define S(a,b,c,d,n)  { E_ACROSS, a, b, c, d, n }
+#define D(a,b,c,d)    { E_DLINE, a, b, c, d, C_NONE }
+#define BOX           { E_BOX, 0, 0, 100, 100, C_NONE }
+#define DASH          { E_DASH, 0, 0, 100, 100, C_NONE }
+#define TOP           { E_RECT, 0, 0, 100, 100, C_TOP }
+#define FRONTLINE     { E_LINE, 0, 95, 100, 95, C_NONE }
+#define END           { E_END, 0, 0, 0, 0, 0 }
+
+/* ---- Unterschraenke: Arbeitsplatte von oben, vorn die Schrankkante ---- */
+static const SymEl eBase[]   = { TOP, FRONTLINE, END };
+static const SymEl ePull[]   = { TOP, FRONTLINE, L(35,90,65,90), END };
+static const SymEl eFill[]   = { TOP, END };
+static const SymEl eCorner[] = {                /* Ecke hinten links */
+    TOP, L(67,67,100,67), L(67,67,67,100), D(0,0,67,67), END };
+static const SymEl eTrash[]  = { TOP, FRONTLINE, E(30,30,70,70,C_NONE), END };
+
+/* ---- Spuele, Herd, Geraete ---- */
+static const SymEl eHob4[] = {
+    TOP, FRONTLINE, R(4,8,96,88,C_DARK), E(10,14,42,46,C_GRAY), E(58,14,86,42,C_GRAY),
+    E(12,54,40,82,C_GRAY), E(56,50,90,84,C_GRAY), END };
+static const SymEl eHobX[] = {
+    TOP, FRONTLINE, R(4,8,96,88,C_DARK), E(8,14,38,46,C_GRAY), E(62,14,92,46,C_GRAY),
+    E(8,52,38,84,C_GRAY), E(62,52,92,84,C_GRAY), R(45,20,55,76,C_WHT), END };
+static const SymEl eGas[] = {
+    TOP, FRONTLINE, R(4,8,96,88,C_GRAY), E(12,14,42,44,C_WHT), E(58,14,88,44,C_WHT),
+    E(12,52,42,82,C_WHT), E(58,52,88,82,C_WHT), L(27,10,27,48), L(73,10,73,48),
+    L(27,48,27,86), L(73,48,73,86), L(8,29,46,29), L(54,29,92,29),
+    L(8,67,46,67), L(54,67,92,67), END };
+static const SymEl eSink[] = {
+    TOP, FRONTLINE, O(5,14,48,84,C_WATER), R(52,16,95,82,C_WHT),
+    L(60,20,60,78), L(68,20,68,78), L(76,20,76,78), L(84,20,84,78),
+    E(24,46,30,56,C_DARK), R(24,4,29,28,C_GRAY), END };
+static const SymEl eSink1[] = {
+    TOP, FRONTLINE, O(12,16,88,84,C_WATER), E(44,46,56,58,C_DARK),
+    R(46,4,54,30,C_GRAY), END };
+static const SymEl eSink2[] = {
+    TOP, FRONTLINE, O(5,16,48,84,C_WATER), O(52,16,95,84,C_WATER),
+    E(24,46,30,56,C_DARK), E(70,46,76,56,C_DARK), R(47,4,53,34,C_GRAY), END };
+static const SymEl eDish[] = {
+    TOP, FRONTLINE, D(12,12,88,82), D(12,82,88,12), D(12,47,88,47), END };
+static const SymEl eCold[] = {
+    TOP, FRONTLINE, D(50,14,50,76), D(20,29,80,61), D(20,61,80,29), END };
+static const SymEl eWash[] = { TOP, FRONTLINE, E(20,14,80,80,C_NONE), END };
+
+/* ---- Hochschraenke: gekreuzt, weil sie geschnitten werden ---- */
+static const SymEl eTall[] = {
+    R(0,0,100,100,C_WHT), L(0,0,100,100), L(0,100,100,0), END };
+static const SymEl eTOven[] = {
+    R(0,0,100,100,C_WHT), R(10,20,90,88,C_GRAY), L(0,0,100,100), L(0,100,100,0), END };
+static const SymEl eTCold[] = {
+    R(0,0,100,100,C_WATER), R(0,92,100,100,C_GRAY), L(50,18,50,74),
+    L(24,30,76,62), L(24,62,76,30), END };
+
+/* ---- Haengeschraenke: gestrichelt, sie liegen ueber der Schnittebene ---- */
+static const SymEl eUp[]       = { DASH, D(0,0,100,100), END };
+static const SymEl eUpCorner[] = { DASH, D(58,100,100,58), D(0,0,79,79), END };
+static const SymEl eBoard[]    = { DASH, END };
+static const SymEl eHood[]     = {
+    DASH, D(0,0,35,25), D(100,0,65,25), D(35,25,65,25), D(0,100,35,60),
+    D(100,100,65,60), D(35,60,65,60), D(35,25,35,60), D(65,25,65,60), END };
+
+/* ---- Insel und Essplatz ---- */
+static const SymEl eIsleH[] = {
+    TOP, FRONTLINE, R(28,30,72,88,C_DARK), E(31,34,46,56,C_GRAY), E(54,34,69,56,C_GRAY),
+    E(31,60,46,84,C_GRAY), E(54,60,69,84,C_GRAY), END };
+static const SymEl eIsleS[] = {
+    TOP, FRONTLINE, O(10,36,40,86,C_WATER), E(23,58,27,66,C_DARK),
+    R(23,26,27,46,C_GRAY), END };
+static const SymEl eBar[]    = { R(0,0,100,100,C_WOOD), END };
+static const SymEl eStool[]  = { E(0,0,100,100,C_SOFT), E(22,22,78,78,C_NONE), END };
+static const SymEl eTisch0[] = { R(0,0,100,100,C_WOOD), END };
+static const SymEl eBank[]   = {                /* Ecke hinten links */
+    BOX, R(0,0,100,36,C_SOFT), R(0,36,28,100,C_SOFT), L(8,10,100,10),
+    L(8,10,8,100), END };
+static const SymEl eTisch4[] = {
+    BOX, O(12,0,40,27,C_SOFT), O(60,0,88,27,C_SOFT),
+    O(12,73,40,100,C_SOFT), O(60,73,88,100,C_SOFT), R(0,20,100,80,C_WOOD), END };
+static const SymEl eTisch6[] = {
+    BOX, O(7,0,28,27,C_SOFT), O(39,0,61,27,C_SOFT), O(72,0,93,27,C_SOFT),
+    O(7,73,28,100,C_SOFT), O(39,73,61,100,C_SOFT), O(72,73,93,100,C_SOFT),
+    R(0,20,100,80,C_WOOD), END };
+static const SymEl eRund4[] = {
+    BOX, O(38,0,62,24,C_SOFT), O(38,76,62,100,C_SOFT), O(0,38,24,62,C_SOFT),
+    O(76,38,100,62,C_SOFT), E(18,18,82,82,C_WOOD), END };
+static const SymEl eStuhl[] = {
+    BOX, O(4,12,96,100,C_SOFT), R(0,0,100,16,C_WOOD), END };
+static const SymEl eHeizk[] = {
+    R(0,0,100,100,C_WHT), S(0,0,100,100,9), END };
+
+/* ---- Anschluesse und Bauteile ---- */
+static const SymEl eSocket[]  = {
+    BOX, E(10,0,90,100,C_YELL), L(50,0,50,60), L(20,60,80,60), END };
+static const SymEl eSocket2[] = {
+    BOX, E(2,0,48,100,C_YELL), E(52,0,98,100,C_YELL), L(25,0,25,60), L(75,0,75,60),
+    L(10,60,40,60), L(60,60,90,60), END };
+static const SymEl ePower[]   = {
+    R(0,0,100,100,C_YELL), L(30,20,60,50), L(60,50,40,55), L(40,55,70,85), END };
+static const SymEl eSwitch[]  = { BOX, E(25,30,75,100,C_YELL), L(60,50,95,5), END };
+static const SymEl eLamp[]    = {
+    E(0,0,100,100,C_YELL), L(15,15,85,85), L(15,85,85,15), END };
+static const SymEl eWater[]   = {
+    BOX, E(0,10,46,90,C_COLD), E(54,10,100,90,C_WARM), END };
+static const SymEl eDrain[]   = {
+    E(0,0,100,100,C_GRAY), E(28,28,72,72,C_DARK), END };
+static const SymEl eGasP[]    = {
+    R(0,0,100,100,C_YELL), E(20,15,80,85,C_WHT), L(50,15,50,85), END };
+static const SymEl eVent[]    = { R(0,0,100,100,C_WHT), S(0,0,100,100,4), END };
+static const SymEl eTherme[]  = { DASH, D(0,0,100,100), D(0,100,100,0), END };
+static const SymEl eSchacht[] = {
+    R(0,0,100,100,C_GRAY), L(0,0,100,100), L(0,100,100,0), END };
+
+static const SymDef syms[] = {
+    /* Unterschraenke */
+    { 0, L_BASE,   60,  60,   0,   0, FK_DRWDOOR, eBase },
+    { 0, L_BASE,   80,  60,   0,   0, FK_PULL,    ePull },
+    { 0, L_BASE,   40,  60,   0,   0, FK_DRW,     ePull },
+    { 0, L_BASE,   60,  60,   0,   0, FK_DOOR,    eBase },
+    { 0, L_BASE,   90,  90,   0,   0, FK_CORNER,  eCorner },
+    { 0, L_BASE,   30,  60,   0,   0, FK_DOOR,    ePull },
+    { 0, L_BASE,   45,  60,   0,   0, FK_DOOR,    eTrash },
+    { 0, L_BASE,   30,  60,   0,   0, FK_OPEN,    eBase },
+    { 0, L_BASE,    5,  60,   0,   0, FK_PLAIN,   eFill },
+    /* Spuele, Herd, Geraete */
+    { 1, L_BASE,   60,  60,   0,   0, FK_OVEN,    eHob4 },
+    { 1, L_BASE,   80,  60,   0,   0, FK_PULL,    eHob4 },
+    { 1, L_BASE,   80,  60,   0,   0, FK_PULL,    eHobX },
+    { 1, L_BASE,   60,  60,   0,   0, FK_PULL,    eGas },
+    { 1, L_BASE,  100,  60,   0,   0, FK_DOOR,    eSink },
+    { 1, L_BASE,   60,  60,   0,   0, FK_DOOR,    eSink1 },
+    { 1, L_BASE,   90,  60,   0,   0, FK_DOOR,    eSink2 },
+    { 1, L_BASE,   60,  60,   0,   0, FK_DISH,    eDish },
+    { 1, L_BASE,   60,  60,   0,   0, FK_DOOR,    eCold },
+    { 1, L_BASE,   60,  60,   0,   0, FK_WASH,    eWash },
+    /* Hochschraenke */
+    { 2, L_TALL,   60,  60,   0,   0, FK_TALL,    eTall },
+    { 2, L_TALL,   30,  60,   0,   0, FK_TALL,    eTall },
+    { 2, L_TALL,   60,  60,   0,   0, FK_TOVEN,   eTOven },
+    { 2, L_TALL,   60,  60,   0,   0, FK_TMICRO,  eTOven },
+    { 2, L_TALL,   60,  60,   0,   0, FK_TALL,    eTCold },
+    { 2, L_TALL,   60,  65,   0, 185, FK_FRIDGE,  eTCold },
+    { 2, L_TALL,   91,  72,   0, 178, FK_SBS,     eTCold },
+    { 2, L_TALL,   60,  65,   0, 175, FK_FRIDGE,  eTCold },
+    { 2, L_TALL,   45,  60,   0,   0, FK_TALL,    eTall },
+    { 2, L_TALL,   60,  60,   0, 145, FK_TALL,    eTall },
+    /* Haengeschraenke */
+    { 3, L_UP,     60,  35,   0,   0, FK_UDOOR,   eUp },
+    { 3, L_UP,     60,  35,   0,   0, FK_GLASS,   eUp },
+    { 3, L_UP,     90,  35,   0,   0, FK_FLAP,    eUp },
+    { 3, L_UP,     60,  60,   0,   0, FK_UCORNER, eUpCorner },
+    { 3, L_UP,     60,  30,   0,   0, FK_UOPEN,   eUp },
+    { 3, L_UP,     90,  25, 150,   4, FK_BOARD,   eBoard },
+    { 3, L_UP,     60,  50, 155,   0, FK_HOOD,    eHood },
+    { 3, L_UP,     60,  35, 155,   0, FK_UHOOD,   eHood },
+    { 3, L_UP,     60,  38,   0,   0, FK_UMICRO,  eUp },
+    /* Insel und Essplatz */
+    { 4, L_BASE,  180,  90,   0,   0, FK_PULL,    eIsleH },
+    { 4, L_BASE,  180,  90,   0,   0, FK_PULL,    eIsleS },
+    { 4, L_BASE,  160,  90,   0,   0, FK_PULL,    eBase },
+    { 4, L_UP,     90,  60, 160,   0, FK_HOOD,    eHood },
+    { 4, L_FREE,  160,  40,   0, 110, FK_BAR,     eBar },
+    { 4, L_FREE,   38,  38,   0,  75, FK_STOOL,   eStool },
+    { 4, L_FREE,  120, 160,   0,  75, FK_TABLE,   eTisch4 },
+    { 4, L_FREE,  180, 170,   0,  75, FK_TABLE,   eTisch6 },
+    { 4, L_FREE,  190, 190,   0,  75, FK_TABLE,   eRund4 },
+    { 4, L_FREE,   80,  60,   0,  75, FK_TABLE,   eTisch0 },
+    { 4, L_FREE,   45,  48,   0,  85, FK_CHAIR,   eStuhl },
+    { 4, L_FREE,  180, 140,   0,  85, FK_BENCH,   eBank },
+    { 4, L_FREE,   60,  40,   0,  85, FK_TROLLEY, eTisch0 },
+    /* Anschluesse und Bauteile */
+    { 5, L_POINT,  12,   8, 113,   8, FK_SOCKET,  eSocket },
+    { 5, L_POINT,  20,   8, 113,   8, FK_SOCKET2, eSocket2 },
+    { 5, L_POINT,  12,   8,  30,  10, FK_POWER,   ePower },
+    { 5, L_POINT,  12,   8, 105,   8, FK_SWITCH,  eSwitch },
+    { 5, L_POINT,  12,   8, 205,   8, FK_LAMP,    eLamp },
+    { 5, L_POINT,  16,   8,  55,   6, FK_WATER,   eWater },
+    { 5, L_POINT,  12,  10,  48,   8, FK_DRAIN,   eDrain },
+    { 5, L_POINT,  12,   8,  60,   8, FK_GAS,     eGasP },
+    { 5, L_POINT,  18,   8, 215,  18, FK_VENT,    eVent },
+    { 5, L_POINT, 100,  12,  15,  60, FK_RAD,     eHeizk },
+    { 5, L_POINT,  45,  35, 140,  75, FK_BOX,     eTherme },
+    { 5, L_FREE,   60,  20,   0, 250, FK_SHAFT,   eSchacht },
+    { 5, L_FREE,   30,  30,   0, 250, FK_SHAFT,   eSchacht }
+};
+#define NSYM    (sizeof(syms) / sizeof(syms[0]))
+
+/* einzelne Teile, die das Programm beim Namen kennt */
+#define SYM_PLAIN       8       /* Passleiste: glatte Front */
+#define SYM_ISLE_HOOD   41      /* Haube ueber der Insel */
+
+#undef R
+#undef O
+#undef E
+#undef L
+#undef S
+#undef D
+#undef BOX
+#undef DASH
+#undef TOP
+#undef FRONTLINE
+#undef END
+
+/* Wozu dient ein Teil? Danach fragen Pruefung und 3D-Ansicht. */
+#define IsHob(id)     (syms[id].el == eHob4 || syms[id].el == eHobX || \
+                       syms[id].el == eGas || syms[id].el == eIsleH)
+#define IsSink(id)    (syms[id].el == eSink || syms[id].el == eSink1 || \
+                       syms[id].el == eSink2 || syms[id].el == eIsleS)
+#define IsFridge(id)  (syms[id].el == eCold || syms[id].el == eTCold)
+#define IsDish(id)    (syms[id].front == FK_DISH)
+#define IsHood(id)    (syms[id].el == eHood)
+#define IsCorner(id)  (syms[id].front == FK_CORNER || syms[id].front == FK_UCORNER || \
+                       syms[id].front == FK_BENCH)
+
+#pragma code_seg("SymCode")
+
+/* erstes Stueck einer Gruppe und Anzahl ihrer Stuecke */
+static word
+CatStart(word cat, word *count)
+{
+    word i, first = 0;
+
+    *count = 0;
+    for (i = 0; i < NSYM; i++) {
+        if (syms[i].cat != cat) continue;
+        if (*count == 0) first = i;
+        (*count)++;
+    }
+    return first;
+}
+
+/***********************************************************************
+ *              InsertSymbol
+ ***********************************************************************
+ * ZWECK:       Teil als Gruppe von Zeichenobjekten ins Blatt
+ *              setzen.
+ * PARAMETER:   id      Nummer in syms[]
+ *              c       Mitte auf dem Blatt
+ *              u       Richtung der x-Achse (Drehung)
+ *              wm, hm  Breite und Tiefe in Millimetern
+ ***********************************************************************/
+static void
+InsertSymbol(word id, FPt *c, FPt *u, sdword wm, sdword hm)
+{
+    const SymEl *e;
+    WWFixedAsDWord w = PtFromMm(wm), h = PtFromMm(hm), x, y, ew, eh;
+    FPt  v, m;
+    optr o;
+    byte fill, line;
+    word mark = MARK_SYMBOL, k, n = 0;
+    ClassStruct *class;
+
+    v.x = -(sdword) u->y;               /* y-Achse des Stuecks: u um 90 Grad */
+    v.y = u->x;
+    Deselect();
+    for (e = syms[id].el; e->t != E_END; e++) {
+        for (k = 1; k <= ((e->t == E_ACROSS) ? e->f : 1); k++) {
+            /* Mitte und Groesse der Form, von der Mitte des Stuecks aus */
+            x = (sdword) w / 200 * ((sword) e->x1 + e->x2 - 100);
+            y = (sdword) h / 200 * ((sword) e->y1 + e->y2 - 100);
+            ew = (sdword) w / 100 * ((sword) e->x2 - e->x1);
+            eh = (sdword) h / 100 * ((sword) e->y2 - e->y1);
+            if (e->t == E_ACROSS) {     /* k-te von f Trennlinien */
+                x = (sdword) x - (sdword) ew / 2 + (sdword) ew / (e->f + 1) * k;
+                ew = 0;
+            }
+            /* von der Mitte des Stuecks x nach rechts, y nach vorn */
+            Along(&m, c, u, x);
+            Along(&m, &m, &v, y);
+            switch (e->t) {
+                case E_RECT:
+                case E_BOX:
+                case E_DASH:  class = (ClassStruct *) &RectClass; break;
+                case E_ROUND: class = (ClassStruct *) &RoundedRectClass; break;
+                case E_ELL:   class = (ClassStruct *) &EllipseClass; break;
+                default:      class = (ClassStruct *) &LineClass; break;
+            }
+            fill = (e->t >= E_LINE) ? C_NONE : e->f;
+            /* "Farbige Teile" aus: Holz, Stoff usw. werden weiss */
+            if (!(opts & OP_COLOR) && fill > C_WHT && fill != C_DARK) fill = C_WHT;
+            /* Die Platte liegt im Plan immer in derselben hellen Farbe; die
+             * gewaehlte Farbe zeigen nur Wandansicht und 3D-Bild */
+            if (fill == C_TOP) fill = C_DESK;
+            line = (e->t == E_BOX) ? C_NONE : C_BLK;
+            lineStyle = (e->t >= E_DASH) ? LS_DASHED : LS_SOLID;
+            o = NewShape(class, &m, ew, eh, u);
+            /* Haarlinie; das erste Teil traegt die Nummer des Stuecks */
+            SetStyle(o, fill, line, HAIRLINE, LE_BUTTCAP, mark, id);
+            mark = 0;
+            lineStyle = LS_SOLID;
+            AddShape(o);
+            /* Eckenradius: ein Viertel der kuerzeren Seite; GrObj nimmt ihn
+             * erst an, wenn das Objekt fertig ist */
+            if (e->t == E_ROUND)
+                @call o::MSG_RR_SET_RADIUS((word) IntegerOf(((ew < eh) ? ew : eh) / 4) + 1);
+            n++;
+        }
+    }
+    if (n > 1) GroupSelected();
+}
+
+#pragma code_seg()

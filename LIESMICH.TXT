@@ -1,0 +1,34 @@
+KÜCHENPLANER 1.0 FÜR FREEGEOS
+=============================
+
+Küchen planen, einrichten, von vorn und in 3D ansehen. Enthält die
+Werkzeuge, Menüs und Leisten von GeoDraw und dazu das Menü und die
+Leiste "Küche".
+
+INSTALLATION
+  KUECHE.GEO (oder KUECHEEC.GEO, die Fehlerprüf-Version) in den Ordner
+  WORLD der FreeGEOS-Installation kopieren.
+  MUSTER_L.000 (Beispiel "Muster L-Zeile") in den Ordner DOCUMENT.
+
+SCHRITT FÜR SCHRITT
+  1. Raum aufziehen oder Küche/Raum nach Maß.
+  2. Tür, Fenster: auf die Wand klicken.
+  3. Schränke...: Teil wählen, ins Blatt klicken. Es stellt sich an die
+     Wand und reiht sich an den Nachbarn. Mit dem Eckschrank anfangen.
+  4. Wandansicht: vor der Wand drücken, an eine freie Stelle ziehen.
+  5. 3D..., Prüfen..., Liste... aufrufen.
+  6. Drucken.
+  Esc oder ein zweiter Klick auf das Werkzeug führt zum Zeiger zurück.
+
+WERKZEUGLEISTEN (Optionen/Werkzeugleisten einrichten)
+  Die Küchenwerkzeuge sind neun eigene Gruppen. Jede lässt sich einzeln
+  in eine andere Leiste oder den schwebenden Werkzeugkasten setzen.
+
+GUT ZU WISSEN
+  3D-Bild, Liste und Prüfung lesen das Blatt jedes Mal neu. Schon
+  eingesetzte Wandansichten, 3D-Bilder und Listen nach Änderungen
+  löschen und neu einsetzen.
+  Die Prüfung vergleicht mit üblichen Faustregeln. Sie ersetzt weder
+  Aufmaß noch Fachplanung.
+
+2026 (c) Johannes Möller, Syhra - Apache-2.0
