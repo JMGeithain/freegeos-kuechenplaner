@@ -256,6 +256,12 @@ static const SymEl eTherme[]  = { DASH, D(0,0,100,100), D(0,100,100,0), END };
 static const SymEl eSchacht[] = {
     R(0,0,100,100,C_GRAY), L(0,0,100,100), L(0,100,100,0), END };
 
+/* Die Haupttabelle des Katalogs: Eine Zeile je Schrank bzw. Geraet
+ * mit Gruppe, ueblicher Breite und Tiefe und der Formenliste oben.
+ * Die Zeilennummer ist die Kennung des Stuecks - sie steht in
+ * gespeicherten Plaenen und in der Namensliste an derselben Stelle;
+ * neue Stuecke darum nur am Ende anfuegen, sonst werden alte Plaene
+ * falsch gelesen. */
 static const SymDef syms[] = {
     /* Unterschraenke */
     { 0, L_BASE,   60,  60,   0,   0, FK_DRWDOOR, eBase },

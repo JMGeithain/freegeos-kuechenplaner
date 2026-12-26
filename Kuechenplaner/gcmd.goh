@@ -27,11 +27,26 @@ ShowSymbol(void)
  ***********************************************************************/
 
 /* Werkzeug gewaehlt; nochmal geklickt = nichts gewaehlt = ausschalten */
+/* Lesehilfe: Hier laufen alle Befehle aus Menue, Leiste und Dialogen
+ * zusammen (Prozess-Thread). Die Oberflaeche in gplan.goh (Menue und Leiste)
+ * schickt nur Nachrichten MSG_GP_...; jede Methode unten ist die
+ * Antwort auf eine davon. Der augenblickliche Stand (Werkzeug, Arten,
+ * Masse, Vorgaben) steht in den Variablen der Hauptdatei, nicht in
+ * den Objekten der Oberflaeche - darum muss der Prozess beide Seiten
+ * gleichstellen, wenn sich etwas aendert (MSG_GP_SYNC_UI).
+ * Fast jede Methode prueft zuerst gBody: Ohne offenes Blatt gibt es
+ * nichts zu tun, auch wenn ein Knopf noch bedienbar war. */
 @method GProcessClass, MSG_GP_SET_TOOL
 {
     SetTool((numSelections == 0) ? T_NONE : selection);
 }
 
+/* Die folgenden Zeilen sind die Vorgaben: Wandstaerke, Tuerart und
+ * -breite, Fensterbreite, Raumname, Einrasten und Optionen. Sie
+ * werden nur gemerkt, weil die Auswahl schon den wirklichen Wert in
+ * Millimetern bzw. die Nummer der Art traegt; benutzt werden sie
+ * beim naechsten Zug in gtool.goh. Menue und Leiste schicken dieselben
+ * Nachrichten, darum gibt es nur diese eine Stelle dafuer. */
 @method GProcessClass, MSG_GP_SET_WALL       { wallMm = selection; }
 @method GProcessClass, MSG_GP_SET_DOOR_KIND  { doorKind = selection; }
 @method GProcessClass, MSG_GP_SET_DOOR_WIDTH { doorMm = selection; }
@@ -115,6 +130,15 @@ LoadBody(void)
     MemUnlock(OptrToHandle(gBody));
 }
 
+/* Schritte beim Massstabwechsel: erst den alten Wert aus dem Blatt
+ * lesen (er gehoert zum Dokument und wird mitgespeichert), dann -
+ * nur wenn schon etwas gezeichnet ist - fragen, ob die Zeichnung
+ * umgerechnet werden soll. Abbrechen laesst alles beim alten und
+ * stellt die Auswahl in Menue und Leiste zurueck. Erst danach wird
+ * der neue Wert ueberall eingetragen: ins Blatt (mitgespeichert),
+ * ins Gitter und in die Oberflaeche; wo es einen Plankopf gibt,
+ * wird auch der neu gezeichnet. Die Rueckgaengig-Liste wird geleert,
+ * weil ihre alten Schritte zum neuen Massstab nicht mehr passen. */
 @method GProcessClass, MSG_GP_SET_SCALE
 {
     word old, ans;
@@ -180,6 +204,13 @@ ReadCm(optr value)
 }
 
 /* Knopf "Uebernehmen" */
+/* Hoehen und Farben gelten fuer das ganze Dokument und stehen im
+ * Blatt selbst (LoadBody/StoreBody), damit sie mitgespeichert werden
+ * und jedes offene Dokument seine eigenen hat. Die Haengeschraenke
+ * werden notfalls angehoben, damit sie ueber der Arbeitsplatte
+ * bleiben; danach zeigt der Dialog mit SYNC_UI, was wirklich gilt.
+ * Bei den Farben wird ausserdem die Katalog-Vorschau neu gezeichnet,
+ * weil sie Front- und Arbeitsplattenfarbe schon zeigt. */
 @method GProcessClass, MSG_GP_HEIGHTS
 {
     if (!gBody) return;
@@ -239,6 +270,13 @@ VisibleCenter(FPt *c)
 }
 
 /* Knopf "Raum einsetzen": lichte Masse in cm lesen, Raum zeichnen */
+/* Raum nach Mass: Die eingetippten lichten Masse (cm) werden in
+ * Millimeter und dann auf Wandmitten umgerechnet - darum kommt die
+ * Wandstaerke dazu, sonst waere der Raum innen um eine Wand zu klein.
+ * Platz ist die Mitte des sichtbaren Ausschnitts (VisibleCenter
+ * rastet sie ein); AddRoom zeichnet die vier Waende, Deselect nimmt
+ * die Markierung weg, damit der neue Raum nicht gleich ausgewaehlt
+ * dasteht. */
 @method GProcessClass, MSG_GP_ROOM_APPLY
 {
     sdword w, h;
@@ -260,6 +298,12 @@ VisibleCenter(FPt *c)
 
 /* Knopf "Wand zeichnen": schliesst an die letzte Wand an, so laesst sich
  * ein ganzer Raum aus einer Massliste eintippen */
+/* Wand nach Mass: Richtung aus der Auswahl oder frei als Winkel,
+ * Anfang am Ende der letzten Wand (haveLast/lastEnd) oder in der
+ * Ausschnittmitte. So laesst sich ein Raum aus einer Massliste
+ * eintippen. Das neue Ende wird fuer die naechste Wand gemerkt; die
+ * Wand selbst entsteht in einem Rueckgaengig-Schritt (UndoBegin bis
+ * UndoEnd), damit ein falsches Mass mit einem Griff weg ist. */
 @method GProcessClass, MSG_GP_WALL_APPLY
 {
     /* rechts, unten, links, oben */
@@ -313,6 +357,12 @@ ShowNorm(void)
     @call GPYNorm::MSG_GEN_ITEM_GROUP_SET_NONE_SELECTED(FALSE);
 }
 
+/* Ablauf im Auswahlfenster: Gruppe waehlen fuellt die Liste neu
+ * (MSG_GP_SET_CATEGORY), die Liste fragt Namen zeilenweise ab
+ * (MSG_GP_SYM_QUERY), ein Klick waehlt das Stueck und uebernimmt seine
+ * uebliche Groesse in die Felder und die Vorschau. Erst der Klick ins
+ * Blatt setzt es ein (gtool.goh); hier wird nur die Vorgabe gestellt,
+ * darum schaltet SelectSymbol gleich das passende Werkzeug ein. */
 /* Stueck waehlen: uebliche Groesse uebernehmen, Werkzeug einschalten */
 static void _near
 SelectSymbol(word id, Boolean tool)
@@ -443,6 +493,10 @@ SelectSymbol(word id, Boolean tool)
 
 /* Symbol der Dokumente eintragen, damit der GeoManager sie mit Bild
  * zeigt */
+/* Programmstart: Dokument-Symbol anmelden, Oberflaeche der Ober-
+ * klasse aufbauen lassen, Katalogliste mit der ersten Gruppe fuellen
+ * und ein Stueck vorwaehlen, damit Vorschau und Felder nicht leer
+ * stehen. Die Statuszeile bekommt ihre Anfangserklaerung. */
 @method GProcessClass, MSG_GEN_PROCESS_OPEN_APPLICATION
 {
     word n;
