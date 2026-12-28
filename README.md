@@ -71,6 +71,10 @@ Das sind Empfehlungen, keine Vorschriften; die Grenzwerte stehen am Anfang von
   Ganzes verschieben.
 - Hängeschränke sind im Grundriss gestrichelt und liegen über den
   Unterschränken. Zum Anklicken ihre Linie treffen.
+- Dokumente ohne Umlaut in den ersten acht Zeichen benennen („Kueche Oma“): Aus
+  ihnen bildet GEOS den DOS-Namen, und der lässt sich mit Umlaut nicht auf jedem
+  System anlegen.
+- Die Hilfedatei heißt *Kuechenplaner Hilfe*, ebenfalls ohne Umlaut.
 - Bis zu 100 Wände und 120 Teile je Blatt.
 - Fensterbrüstung (105 cm) und Türhöhe (201 cm) sind in den Ansichten fest.
 - Das Lineal zeigt Papiermaß.
@@ -99,6 +103,8 @@ pmake kueche.geo kuecheec.geo
 
 ## Änderungen
 
+- **1.1** – neue Dokumente und die Hilfedatei haben keinen Umlaut mehr im Namen
+  (behebt „nicht mehr als 99 unbenannte Dokumente“; Hinweis von Nico).
 - **1.0** – erste Fassung.
 
 ---

@@ -1,8 +1,8 @@
 KÜCHENPLANER HILFE - VORSCHLAG
 ==============================
 
-In GeoWrite schreiben und zur FreeGEOS-Hilfe "Küchenplaner Hilfe"
-umwandeln (USERDATA\HELP). Kontext der ersten Seite: TOC. Das Programm
+In GeoWrite schreiben und zur FreeGEOS-Hilfe "Kuechenplaner Hilfe"
+(genau so, ohne Umlaut) umwandeln (USERDATA\HELP). Kontext der ersten Seite: TOC. Das Programm
 ruft TOC auf (Hilfeknopf im Hauptfenster). Verweise "(Seite ...)" werden
 Hyperlinks.
 

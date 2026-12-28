@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   Kuechenplaner 1.0 fuer FreeGEOS
+ *  PROJEKT:   Kuechenplaner 1.1 fuer FreeGEOS
  *  DATEI:     kueche.goc  -  Hauptdatei: Typen, Klassen, Variablen,
  *                            Programm- und Dokumentobjekte
  *
@@ -463,7 +463,10 @@ static void LoadBody(void);                                     /* gcmd.goh */
         @GPViewControl, @GPActionControl;
     ATTR_GEN_INIT_FILE_CATEGORY = "Kuechenplaner";
     ATTR_GEN_APPLICATION_PRINT_CONTROL = @GDPrintControl;
-    ATTR_GEN_HELP_FILE = "K\237chenplaner Hilfe";
+    /* Name der Hilfedatei ohne Umlaut: aus den ersten acht Zeichen macht
+     * GEOS den DOS-Namen (KUECHENP.000). Mit "ue" als Umlaut laesst sich
+     * die Datei auf manchen Systemen nicht anlegen. */
+    ATTR_GEN_HELP_FILE = "Kuechenplaner Hilfe";
 }
 
 @visMoniker GTextMoniker = "K\237chenplaner";
@@ -521,7 +524,7 @@ static void LoadBody(void);                                     /* gcmd.goh */
     HINT_CENTER_CHILDREN_HORIZONTALLY;
 }
 @object GenGlyphClass GDAbout1 = { GI_visMoniker = "K\237chenplaner"; }
-@object GenGlyphClass GDAbout2 = { GI_visMoniker = "Version 1.0"; }
+@object GenGlyphClass GDAbout2 = { GI_visMoniker = "Version 1.1"; }
 @object GenGlyphClass GDAboutLogo = { GI_visMoniker = list { @MAboutLogo }; }
 @object GenGlyphClass GDAbout4 = { GI_visMoniker = "2026 \251 by M\232llerjaner"; }
 @object GenGlyphClass GDAbout5 = { GI_visMoniker = "Johannes M\232ller, Syhra"; }
@@ -543,7 +546,9 @@ static void LoadBody(void);                                     /* gcmd.goh */
 @start DocGroupUI;
 
 @object GenDocumentGroupClass GDDocGroup = {
-    GDGI_untitledName = "Neue K\237che";
+    /* Auch hier kein Umlaut (DOS-Name NEUE_PLA.000), sonst meldet GEOS
+     * "nicht mehr als 99 unbenannte Dokumente" */
+    GDGI_untitledName = "Neue Planung";
     GDGI_genDocument = @GDocTemplate;
     GDGI_genDisplayGroup = @GDDisplayGroup;
     GDGI_genDisplay = @GDispTemplate;

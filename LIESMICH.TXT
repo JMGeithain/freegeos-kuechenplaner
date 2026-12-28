@@ -1,4 +1,4 @@
-KÜCHENPLANER 1.0 FÜR FREEGEOS
+KÜCHENPLANER 1.1 FÜR FREEGEOS
 =============================
 
 Küchen planen, einrichten, von vorn und in 3D ansehen. Enthält die
@@ -9,6 +9,11 @@ INSTALLATION
   KUECHE.GEO (oder KUECHEEC.GEO, die Fehlerprüf-Version) in den Ordner
   WORLD der FreeGEOS-Installation kopieren.
   MUSTER_L.000 (Beispiel "Muster L-Zeile") in den Ordner DOCUMENT.
+
+DATEINAMEN OHNE UMLAUT
+  GEOS bildet den DOS-Namen aus den ersten acht Zeichen. Je nach System
+  lässt sich eine Datei mit Umlaut darin nicht anlegen. Dokumente darum
+  besser "Kueche Oma" statt "Küche Oma" nennen.
 
 SCHRITT FÜR SCHRITT
   1. Raum aufziehen oder Küche/Raum nach Maß.

@@ -1,6 +1,6 @@
 ##############################################################################
 #
-#  PROJEKT:   Kuechenplaner 1.0 fuer FreeGEOS
+#  PROJEKT:   Kuechenplaner 1.1 fuer FreeGEOS
 #  DATEI:     kueche.gp  -  Geode-Parameter fuer den GLUE-Linker
 #
 ##############################################################################
