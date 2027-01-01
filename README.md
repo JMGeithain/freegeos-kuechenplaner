@@ -79,6 +79,18 @@ Das sind Empfehlungen, keine Vorschriften; die Grenzwerte stehen am Anfang von
 - Fensterbrüstung (105 cm) und Türhöhe (201 cm) sind in den Ansichten fest.
 - Das Lineal zeigt Papiermaß.
 
+## Hilfe
+
+![Hilfe](bilder/hilfe.png)
+
+`fertig/KUECHEH.000` („Kuechenplaner Hilfe“) in den Ordner `USERDATA\HELP` kopieren. Die Hilfe öffnet
+das Fragezeichen in der Titelleiste und das im Fenster *Neu/Öffnen*. Der Text steht in `hilfe/kuechenplaner.txt`, daraus baut
+`tools/hilfe.py` die Hilfedatei:
+
+```
+python3 tools/hilfe.py hilfe/kuechenplaner.txt "Kuechenplaner Hilfe" fertig/KUECHEH.000
+```
+
 ## Technik
 
 - Einstieg in den Quelltext: Der Kopf von `kueche.goc` erklärt Aufbau,
